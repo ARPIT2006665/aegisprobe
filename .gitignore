@@ -1,0 +1,9 @@
+node_modules/
+.aegisprobe/
+reports/
+*.sarif.json
+.env
+.env.*
+.DS_Store
+Thumbs.db
+npm-debug.log*

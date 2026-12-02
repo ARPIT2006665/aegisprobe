@@ -1,0 +1,118 @@
+export const SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'];
+
+export const SEVERITY_ORDER = {
+  CRITICAL: 5,
+  HIGH: 4,
+  MEDIUM: 3,
+  LOW: 2,
+  INFO: 1,
+};
+
+const PENALTY_PER_SEVERITY = {
+  CRITICAL: 22,
+  HIGH: 12,
+  MEDIUM: 6,
+  LOW: 2,
+  INFO: 0,
+};
+
+const MAX_PENALTY_PER_SEVERITY = {
+  CRITICAL: 66,
+  HIGH: 48,
+  MEDIUM: 30,
+  LOW: 12,
+  INFO: 0,
+};
+
+/**
+ * Builds a normalized security finding object.
+ * @param {object} input
+ */
+export function createFinding({
+  id,
+  category,
+  title,
+  severity = 'INFO',
+  description,
+  evidence = '',
+  remediation = '',
+  cwe = '',
+  owasp = '',
+  location = '',
+}) {
+  const normalizedSeverity = SEVERITY_ORDER[severity] ? severity : 'INFO';
+  return {
+    id,
+    category,
+    title,
+    severity: normalizedSeverity,
+    description,
+    evidence,
+    remediation,
+    cwe,
+    owasp,
+    location,
+  };
+}
+
+/**
+ * Sorts findings by severity descending, then category and title.
+ * @param {Array<ReturnType<createFinding>>} findings
+ */
+export function sortFindings(findings) {
+  return [...findings].sort((a, b) => {
+    const diff = (SEVERITY_ORDER[b.severity] || 0) - (SEVERITY_ORDER[a.severity] || 0);
+    if (diff !== 0) return diff;
+    const catDiff = String(a.category).localeCompare(String(b.category));
+    if (catDiff !== 0) return catDiff;
+    return String(a.title).localeCompare(String(b.title));
+  });
+}
+
+/**
+ * Computes security posture score (0-100), letter grade, counts, and overall risk level.
+ * @param {Array<ReturnType<createFinding>>} findings
+ */
+export function calculateSecurityScore(findings) {
+  const counts = {
+    CRITICAL: 0,
+    HIGH: 0,
+    MEDIUM: 0,
+    LOW: 0,
+    INFO: 0,
+  };
+
+  for (const f of findings) {
+    const sev = SEVERITY_ORDER[f.severity] ? f.severity : 'INFO';
+    counts[sev] += 1;
+  }
+
+  let totalPenalty = 0;
+  for (const sev of SEVERITIES) {
+    const raw = counts[sev] * PENALTY_PER_SEVERITY[sev];
+    totalPenalty += Math.min(raw, MAX_PENALTY_PER_SEVERITY[sev]);
+  }
+
+  const score = Math.max(0, Math.min(100, 100 - totalPenalty));
+
+  let grade = 'F';
+  if (score >= 95) grade = 'A+';
+  else if (score >= 85) grade = 'A';
+  else if (score >= 70) grade = 'B';
+  else if (score >= 55) grade = 'C';
+  else if (score >= 40) grade = 'D';
+
+  let riskLevel = 'LOW';
+  if (counts.CRITICAL > 0 || score < 40) riskLevel = 'CRITICAL';
+  else if (counts.HIGH > 0 || score < 60) riskLevel = 'HIGH';
+  else if (counts.MEDIUM > 0 || score < 80) riskLevel = 'MEDIUM';
+  else if (score >= 95 && counts.LOW === 0) riskLevel = 'MINIMAL';
+
+  return {
+    score,
+    grade,
+    riskLevel,
+    totalFindings: findings.length,
+    counts,
+  };
+}

@@ -1,0 +1,80 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createDashboardServer } from '../src/server/app.js';
+
+test('Dashboard API supports health, practice lab lifecycle, scanning, exports, secret audit, and deletion', async () => {
+  const tmpDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'aegis-dash-'));
+  const tmpRepoDir = await fs.mkdtemp(path.join(os.tmpdir(), 'aegis-repo-'));
+  const dashboard = await createDashboardServer({ port: 0, host: '127.0.0.1', dataDir: tmpDataDir });
+
+  try {
+    // 1. Health & static index HTML
+    const healthRes = await fetch(`${dashboard.url}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const healthJson = await healthRes.json();
+    assert.equal(healthJson.ok, true);
+
+    const htmlRes = await fetch(`${dashboard.url}/`);
+    assert.equal(htmlRes.status, 200);
+    const htmlText = await htmlRes.text();
+    assert.ok(htmlText.includes('AegisProbe'));
+
+    // 2. Start demo target via API
+    const labStart = await fetch(`${dashboard.url}/api/demo-target/start`, { method: 'POST' });
+    assert.equal(labStart.status, 200);
+    const labInfo = await labStart.json();
+    assert.equal(labInfo.running, true);
+
+    // 3. Scan demo target via API
+    const scanRes = await fetch(`${dashboard.url}/api/scan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target: labInfo.url, ports: String(labInfo.port) }),
+    });
+    assert.equal(scanRes.status, 201);
+    const scanReport = await scanRes.json();
+    assert.ok(scanReport.id);
+    assert.ok(scanReport.findings.length >= 5);
+
+    // 4. Export SARIF and HTML
+    const sarifRes = await fetch(`${dashboard.url}/api/scans/${scanReport.id}/export?format=sarif`);
+    assert.equal(sarifRes.status, 200);
+    const sarif = await sarifRes.json();
+    assert.equal(sarif.version, '2.1.0');
+
+    const htmlExportRes = await fetch(`${dashboard.url}/api/scans/${scanReport.id}/export?format=html`);
+    assert.equal(htmlExportRes.status, 200);
+
+    // 5. Secret audit via API
+    const fakeKey = ['AIza', 'SyAegisDemoKeyKx9Qm2Pv7Lr4Nw8Ty3BcZ'].join('');
+    await fs.writeFile(path.join(tmpRepoDir, 'sample.env'), `GOOGLE_KEY=${fakeKey}\n`, 'utf8');
+    const secRes = await fetch(`${dashboard.url}/api/secret-scan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ directory: tmpRepoDir }),
+    });
+    assert.equal(secRes.status, 201);
+    const secReport = await secRes.json();
+    assert.ok(secReport.findings.some((f) => f.id === 'SEC-GOOGLE-API-KEY'));
+
+    // 6. List and delete scan
+    const listRes = await fetch(`${dashboard.url}/api/scans`);
+    const listJson = await listRes.json();
+    assert.equal(listJson.scans.length, 2);
+
+    const delRes = await fetch(`${dashboard.url}/api/scans/${scanReport.id}`, { method: 'DELETE' });
+    assert.equal(delRes.status, 200);
+
+    // 7. Stop demo target
+    const labStop = await fetch(`${dashboard.url}/api/demo-target/stop`, { method: 'POST' });
+    const labStopped = await labStop.json();
+    assert.equal(labStopped.running, false);
+  } finally {
+    await dashboard.close();
+    await fs.rm(tmpDataDir, { recursive: true, force: true });
+    await fs.rm(tmpRepoDir, { recursive: true, force: true });
+  }
+});

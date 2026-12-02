@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AegisProbe — Security Posture &amp; SOC Dashboard</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 2L4 5v6c0 5.5 3.4 10.6 8 12 4.6-1.4 8-6.5 8-12V5l-8-3z"/>
+            <path d="M9 12l2 2 4-4"/>
+          </svg>
+        </div>
+        <div>
+          <h1>AegisProbe</h1>
+          <p class="subtitle">Security Posture Scanner, Secret Auditor &amp; Attack Surface Lab</p>
+        </div>
+      </div>
+
+      <div class="lab-controls">
+        <span id="labStatusBadge" class="pill pill-muted">Practice Lab: Offline</span>
+        <button id="toggleLabBtn" class="btn btn-secondary" type="button">Start Practice Lab</button>
+        <button id="scanLabBtn" class="btn btn-accent hidden" type="button">Scan Lab Target</button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <aside class="sidebar">
+        <section class="panel">
+          <div class="panel-header">
+            <h2>Scan History</h2>
+            <button id="refreshHistoryBtn" class="btn-icon" type="button" title="Refresh history">&#8635;</button>
+          </div>
+          <div id="historyList" class="history-list">
+            <div class="empty-note">No scans recorded yet.</div>
+          </div>
+        </section>
+
+        <section class="panel notice-panel">
+          <h3>Authorized Use Only</h3>
+          <p>Only scan targets, ports, and repositories you own or have explicit written authorization to test. Use the built-in Practice Lab for instant local verification.</p>
+        </section>
+      </aside>
+
+      <section class="workspace">
+        <section class="panel scan-launcher">
+          <div class="tabs">
+            <button id="tabTargetBtn" class="tab active" type="button">Web &amp; Network Target Scan</button>
+            <button id="tabSecretBtn" class="tab" type="button">Repository Secret Audit</button>
+          </div>
+
+          <form id="targetScanForm" class="scan-form">
+            <div class="input-row">
+              <div class="field grow">
+                <label for="targetInput">Target URL or Hostname</label>
+                <input id="targetInput" type="text" placeholder="http://127.0.0.1:4100 or example.com" required />
+              </div>
+              <div class="field ports-field">
+                <label for="portsInput">Ports</label>
+                <input id="portsInput" type="text" value="top" placeholder="top or 80,443,3000-3010" />
+              </div>
+              <div class="field submit-field">
+                <button id="runTargetScanBtn" class="btn btn-primary" type="submit">Launch Scan</button>
+              </div>
+            </div>
+
+            <div class="options-row">
+              <label class="check"><input id="optPorts" type="checkbox" checked /> TCP Port &amp; Banner Scan</label>
+              <label class="check"><input id="optTls" type="checkbox" checked /> TLS / X.509 Audit</label>
+              <label class="check"><input id="optHttp" type="checkbox" checked /> HTTP Headers, CORS &amp; Cookies</label>
+              <label class="check"><input id="optPaths" type="checkbox" checked /> Exposed Files Probe</label>
+            </div>
+          </form>
+
+          <form id="secretScanForm" class="scan-form hidden">
+            <div class="input-row">
+              <div class="field grow">
+                <label for="secretDirInput">Local Repository / Directory Path</label>
+                <input id="secretDirInput" type="text" value="." placeholder="Path to project folder (e.g. .)" required />
+              </div>
+              <div class="field ports-field">
+                <label for="maxCommitsInput">Git Commits</label>
+                <input id="maxCommitsInput" type="number" min="1" max="200" value="20" />
+              </div>
+              <div class="field submit-field">
+                <button id="runSecretScanBtn" class="btn btn-primary" type="submit">Audit Secrets</button>
+              </div>
+            </div>
+
+            <div class="options-row">
+              <label class="check"><input id="optGitHistory" type="checkbox" checked /> Scan Recent Git Commit Diffs</label>
+            </div>
+          </form>
+
+          <div id="progressBarWrap" class="progress-wrap hidden">
+            <div class="progress-meta">
+              <span id="progressMessage">Initializing...</span>
+              <span id="progressPercent">0%</span>
+            </div>
+            <div class="progress-track">
+              <div id="progressFill" class="progress-fill" style="width:0%"></div>
+            </div>
+          </div>
+
+          <div id="errorBanner" class="error-banner hidden"></div>
+        </section>
+
+        <section id="emptyStatePanel" class="panel empty-state">
+          <h2>Ready for Security Assessment</h2>
+          <p>Enter an authorized URL/host above, audit a local codebase for leaked tokens, or click <strong>Start Practice Lab</strong> in the top-right to launch a safe local vulnerable server and scan it live.</p>
+        </section>
+
+        <div id="reportContainer" class="hidden">
+          <section class="panel summary-panel">
+            <div class="summary-top">
+              <div class="score-gauge">
+                <svg viewBox="0 0 120 120" width="110" height="110">
+                  <circle class="gauge-bg" cx="60" cy="60" r="50" />
+                  <circle id="gaugeArc" class="gauge-fg" cx="60" cy="60" r="50" stroke-dasharray="314" stroke-dashoffset="314" />
+                </svg>
+                <div class="gauge-center">
+                  <div id="scoreValue" class="gauge-score">--</div>
+                  <div id="gradeBadge" class="gauge-grade">-</div>
+                </div>
+              </div>
+
+              <div class="summary-info">
+                <div class="summary-title-row">
+                  <h2 id="reportTargetTitle">Target</h2>
+                  <span id="riskLevelPill" class="pill">--</span>
+                </div>
+                <div id="reportMetaLine" class="meta-line"></div>
+                <div class="export-row">
+                  <button id="exportJsonBtn" class="btn btn-secondary btn-sm" type="button">Export JSON</button>
+                  <button id="exportSarifBtn" class="btn btn-secondary btn-sm" type="button">Export SARIF (GitHub)</button>
+                  <button id="exportHtmlBtn" class="btn btn-secondary btn-sm" type="button">Export HTML Report</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="kpi-grid">
+              <button class="kpi-card kpi-critical" data-sev="CRITICAL" type="button">
+                <span class="kpi-label">Critical</span>
+                <span id="kpiCritical" class="kpi-num">0</span>
+              </button>
+              <button class="kpi-card kpi-high" data-sev="HIGH" type="button">
+                <span class="kpi-label">High</span>
+                <span id="kpiHigh" class="kpi-num">0</span>
+              </button>
+              <button class="kpi-card kpi-medium" data-sev="MEDIUM" type="button">
+                <span class="kpi-label">Medium</span>
+                <span id="kpiMedium" class="kpi-num">0</span>
+              </button>
+              <button class="kpi-card kpi-low" data-sev="LOW" type="button">
+                <span class="kpi-label">Low</span>
+                <span id="kpiLow" class="kpi-num">0</span>
+              </button>
+              <button class="kpi-card kpi-info" data-sev="INFO" type="button">
+                <span class="kpi-label">Info</span>
+                <span id="kpiInfo" class="kpi-num">0</span>
+              </button>
+            </div>
+          </section>
+
+          <section class="panel details-panel">
+            <div class="details-toolbar">
+              <div class="subtabs">
+                <button id="viewFindingsBtn" class="subtab active" type="button">Findings</button>
+                <button id="viewPortsBtn" class="subtab" type="button">Ports &amp; Network</button>
+                <button id="viewTelemetryBtn" class="subtab" type="button">HTTP &amp; TLS Telemetry</button>
+              </div>
+              <div class="filter-controls">
+                <input id="findingSearchInput" type="search" placeholder="Filter findings..." />
+                <select id="severityFilter">
+                  <option value="ALL">All Severities</option>
+                  <option value="CRITICAL">Critical</option>
+                  <option value="HIGH">High</option>
+                  <option value="MEDIUM">Medium</option>
+                  <option value="LOW">Low</option>
+                  <option value="INFO">Info</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="findingsView" class="findings-list"></div>
+            <div id="portsView" class="ports-view hidden"></div>
+            <div id="telemetryView" class="telemetry-view hidden"></div>
+          </section>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

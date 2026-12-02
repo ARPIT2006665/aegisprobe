@@ -1,0 +1,53 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+const execFileAsync = promisify(execFile);
+const __filename = fileURLToPath(import.meta.url);
+const ROOT_DIR = path.resolve(path.dirname(__filename), '..');
+const BIN_PATH = path.join(ROOT_DIR, 'bin', 'aegis.js');
+
+test('CLI demo --self-test executes end-to-end scan and outputs security report', async () => {
+  const { stdout } = await execFileAsync(process.execPath, [BIN_PATH, 'demo', '--self-test', '--no-color']);
+  assert.ok(stdout.includes('AEGISPROBE SECURITY REPORT'));
+  assert.ok(stdout.includes('CORS Arbitrary Origin Reflection'));
+});
+
+test('CLI secrets returns exit code 2 when --fail-on high triggers and writes SARIF', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'aegis-cli-'));
+  const sarifOut = path.join(tmpDir, 'out.sarif.json');
+  try {
+    const aws = ['AKIA', 'CLITEST0', '11223344'].join('');
+    await fs.writeFile(path.join(tmpDir, 'leak.txt'), `key=${aws}\n`, 'utf8');
+
+    let exitCode = 0;
+    try {
+      await execFileAsync(process.execPath, [
+        BIN_PATH,
+        'secrets',
+        tmpDir,
+        '--no-save',
+        '--format',
+        'sarif',
+        '--output',
+        sarifOut,
+        '--fail-on',
+        'high',
+      ]);
+    } catch (err) {
+      exitCode = err.code;
+    }
+
+    assert.equal(exitCode, 2);
+    const sarifContent = JSON.parse(await fs.readFile(sarifOut, 'utf8'));
+    assert.equal(sarifContent.version, '2.1.0');
+    assert.equal(sarifContent.runs[0].results[0].ruleId, 'SEC-AWS-ACCESS-KEY');
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
