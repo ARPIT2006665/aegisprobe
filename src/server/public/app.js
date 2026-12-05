@@ -13,19 +13,32 @@ const els = {
   refreshHistoryBtn: document.getElementById('refreshHistoryBtn'),
   tabTargetBtn: document.getElementById('tabTargetBtn'),
   tabSecretBtn: document.getElementById('tabSecretBtn'),
+  tabDepsBtn: document.getElementById('tabDepsBtn'),
+  tabLogsBtn: document.getElementById('tabLogsBtn'),
   targetScanForm: document.getElementById('targetScanForm'),
   secretScanForm: document.getElementById('secretScanForm'),
+  depScanForm: document.getElementById('depScanForm'),
+  logScanForm: document.getElementById('logScanForm'),
   targetInput: document.getElementById('targetInput'),
   portsInput: document.getElementById('portsInput'),
   optPorts: document.getElementById('optPorts'),
+  optDns: document.getElementById('optDns'),
   optTls: document.getElementById('optTls'),
   optHttp: document.getElementById('optHttp'),
   optPaths: document.getElementById('optPaths'),
+  optAppSec: document.getElementById('optAppSec'),
   secretDirInput: document.getElementById('secretDirInput'),
   maxCommitsInput: document.getElementById('maxCommitsInput'),
   optGitHistory: document.getElementById('optGitHistory'),
+  depDirInput: document.getElementById('depDirInput'),
+  optDepOnline: document.getElementById('optDepOnline'),
+  logTextInput: document.getElementById('logTextInput'),
+  logFileInput: document.getElementById('logFileInput'),
+  loadSampleLogBtn: document.getElementById('loadSampleLogBtn'),
   runTargetScanBtn: document.getElementById('runTargetScanBtn'),
   runSecretScanBtn: document.getElementById('runSecretScanBtn'),
+  runDepScanBtn: document.getElementById('runDepScanBtn'),
+  runLogScanBtn: document.getElementById('runLogScanBtn'),
   progressBarWrap: document.getElementById('progressBarWrap'),
   progressMessage: document.getElementById('progressMessage'),
   progressPercent: document.getElementById('progressPercent'),
@@ -39,6 +52,8 @@ const els = {
   reportTargetTitle: document.getElementById('reportTargetTitle'),
   riskLevelPill: document.getElementById('riskLevelPill'),
   reportMetaLine: document.getElementById('reportMetaLine'),
+  compareSelect: document.getElementById('compareSelect'),
+  diffBanner: document.getElementById('diffBanner'),
   kpiCritical: document.getElementById('kpiCritical'),
   kpiHigh: document.getElementById('kpiHigh'),
   kpiMedium: document.getElementById('kpiMedium'),
@@ -120,6 +135,13 @@ async function refreshLabStatus() {
   renderLabStatus(status);
 }
 
+function getKindLabel(type) {
+  if (type === 'secret-scan') return 'Secrets';
+  if (type === 'dep-scan') return 'Deps';
+  if (type === 'log-scan') return 'SIEM Logs';
+  return 'Target';
+}
+
 async function refreshHistory() {
   const data = await apiFetch('/api/scans');
   state.history = data.scans || [];
@@ -127,38 +149,61 @@ async function refreshHistory() {
 
   if (state.history.length === 0) {
     els.historyList.appendChild(el('div', 'empty-note', 'No scans recorded yet.'));
-    return;
+  } else {
+    for (const item of state.history) {
+      const row = el('div', `history-item${state.activeReport?.id === item.id ? ' active' : ''}`);
+      const main = el('div', 'history-main');
+      main.appendChild(el('div', 'history-target', item.target));
+      const grade = item.summary?.grade || '-';
+      const score = item.summary?.score ?? '--';
+      main.appendChild(
+        el(
+          'div',
+          'history-sub',
+          `${getKindLabel(item.type)} • Score ${score}/100 (${grade}) • ${item.summary?.totalFindings || 0} findings`,
+        ),
+      );
+
+      const delBtn = el('button', 'btn-icon', '✕');
+      delBtn.type = 'button';
+      delBtn.title = 'Delete scan';
+      delBtn.addEventListener('click', async (evt) => {
+        evt.stopPropagation();
+        await apiFetch(`/api/scans/${item.id}`, { method: 'DELETE' });
+        if (state.activeReport?.id === item.id) {
+          state.activeReport = null;
+          els.reportContainer.classList.add('hidden');
+          els.emptyStatePanel.classList.remove('hidden');
+        }
+        await refreshHistory();
+      });
+
+      row.appendChild(main);
+      row.appendChild(delBtn);
+      row.addEventListener('click', () => loadReportById(item.id));
+      els.historyList.appendChild(row);
+    }
   }
 
+  refreshCompareOptions();
+}
+
+function refreshCompareOptions() {
+  clearNode(els.compareSelect);
+  const placeholder = el('option', '', 'Compare with baseline...');
+  placeholder.value = '';
+  els.compareSelect.appendChild(placeholder);
+
+  if (!state.activeReport) return;
   for (const item of state.history) {
-    const row = el('div', `history-item${state.activeReport?.id === item.id ? ' active' : ''}`);
-    const main = el('div', 'history-main');
-    main.appendChild(el('div', 'history-target', item.target));
-    const grade = item.summary?.grade || '-';
-    const score = item.summary?.score ?? '--';
-    const kindLabel = item.type === 'secret-scan' ? 'Secrets' : 'Target';
-    main.appendChild(
-      el('div', 'history-sub', `${kindLabel} • Score ${score}/100 (${grade}) • ${item.summary?.totalFindings || 0} findings`),
+    if (item.id === state.activeReport.id) continue;
+    const opt = el(
+      'option',
+      '',
+      `${getKindLabel(item.type)}: ${item.target} (${item.summary?.score ?? '--'}/100)`,
     );
-
-    const delBtn = el('button', 'btn-icon', '✕');
-    delBtn.type = 'button';
-    delBtn.title = 'Delete scan';
-    delBtn.addEventListener('click', async (evt) => {
-      evt.stopPropagation();
-      await apiFetch(`/api/scans/${item.id}`, { method: 'DELETE' });
-      if (state.activeReport?.id === item.id) {
-        state.activeReport = null;
-        els.reportContainer.classList.add('hidden');
-        els.emptyStatePanel.classList.remove('hidden');
-      }
-      await refreshHistory();
-    });
-
-    row.appendChild(main);
-    row.appendChild(delBtn);
-    row.addEventListener('click', () => loadReportById(item.id));
-    els.historyList.appendChild(row);
+    opt.value = item.id;
+    els.compareSelect.appendChild(opt);
   }
 }
 
@@ -173,6 +218,8 @@ function renderReport(report) {
   state.activeReport = report;
   els.emptyStatePanel.classList.add('hidden');
   els.reportContainer.classList.remove('hidden');
+  els.diffBanner.classList.add('hidden');
+  clearNode(els.diffBanner);
 
   const summary = report.summary || { score: 0, grade: '-', riskLevel: 'UNKNOWN', counts: {} };
   const targetLabel = report.target?.baseUrl || report.rootDir || 'Target';
@@ -190,10 +237,14 @@ function renderReport(report) {
   els.riskLevelPill.textContent = `${summary.riskLevel} RISK`;
   els.riskLevelPill.className = `pill sev-bg-${summary.riskLevel === 'MINIMAL' ? 'LOW' : summary.riskLevel}`;
 
-  const modeStr =
-    report.type === 'secret-scan'
-      ? `Secret Audit • ${report.filesScanned || 0} files scanned • ${report.commitsScanned || 0} commits`
-      : `Target Posture Scan • ${report.durationMs || 0}ms`;
+  let modeStr = `Target Posture Scan • ${report.durationMs || 0}ms`;
+  if (report.type === 'secret-scan') {
+    modeStr = `Secret Audit • ${report.filesScanned || 0} files • ${report.commitsScanned || 0} commits`;
+  } else if (report.type === 'dep-scan') {
+    modeStr = `Supply-Chain Audit • ${(report.inspectedFiles || []).join(', ') || '0 files'} • OSV ${report.osvStatus || 'offline'}`;
+  } else if (report.type === 'log-scan') {
+    modeStr = `Mini-SIEM Log Analysis • ${report.linesAnalyzed || 0} lines • ${report.uniqueIps || 0} unique IPs`;
+  }
   els.reportMetaLine.textContent = `${modeStr} • Completed ${new Date(report.completedAt || report.startedAt).toLocaleString()}`;
 
   els.kpiCritical.textContent = String(summary.counts?.CRITICAL || 0);
@@ -202,6 +253,7 @@ function renderReport(report) {
   els.kpiLow.textContent = String(summary.counts?.LOW || 0);
   els.kpiInfo.textContent = String(summary.counts?.INFO || 0);
 
+  refreshCompareOptions();
   renderFindings();
   renderPorts();
   renderTelemetry();
@@ -321,12 +373,42 @@ function addTelemetryRow(card, key, val) {
 function renderTelemetry() {
   const report = state.activeReport;
   clearNode(els.telemetryView);
-  if (!report?.modules) {
-    els.telemetryView.appendChild(el('div', 'empty-note', 'HTTP/TLS telemetry is available for target scans.'));
+  if (!report) return;
+
+  const grid = el('div', 'telemetry-grid');
+
+  if (report.type === 'dep-scan') {
+    const card = el('div', 'tele-card');
+    card.appendChild(el('h4', '', 'Supply-Chain Telemetry'));
+    addTelemetryRow(card, 'Manifests', (report.inspectedFiles || []).join(', ') || 'None');
+    addTelemetryRow(card, 'npm Direct Deps', report.npmDependenciesCount || 0);
+    addTelemetryRow(card, 'Lockfile Entries', report.lockPackagesCount || 0);
+    addTelemetryRow(card, 'Python Reqs', report.pythonDependenciesCount || 0);
+    addTelemetryRow(card, 'OSV.dev Lookup', report.osvStatus || 'offline');
+    addTelemetryRow(card, 'CVE Matches', (report.cveMatches || []).length);
+    grid.appendChild(card);
+    els.telemetryView.appendChild(grid);
     return;
   }
 
-  const grid = el('div', 'telemetry-grid');
+  if (report.type === 'log-scan') {
+    const card = el('div', 'tele-card');
+    card.appendChild(el('h4', '', 'Log Source & IP Telemetry'));
+    addTelemetryRow(card, 'Source', report.rootDir);
+    addTelemetryRow(card, 'Lines Analyzed', report.linesAnalyzed || 0);
+    addTelemetryRow(card, 'Unique IPs', report.uniqueIps || 0);
+    for (const item of report.topIps || []) {
+      addTelemetryRow(card, `IP ${item.ip}`, `${item.count} event(s)`);
+    }
+    grid.appendChild(card);
+    els.telemetryView.appendChild(grid);
+    return;
+  }
+
+  if (!report.modules) {
+    els.telemetryView.appendChild(el('div', 'empty-note', 'Extended telemetry is shown for target, dependency, and SIEM scans.'));
+    return;
+  }
 
   if (report.modules.http) {
     const httpMod = report.modules.http;
@@ -359,13 +441,32 @@ function renderTelemetry() {
     grid.appendChild(card);
   }
 
-  if (report.modules.paths) {
-    const pathMod = report.modules.paths;
+  if (report.modules.dns) {
+    const dnsMod = report.modules.dns;
     const card = el('div', 'tele-card');
-    card.appendChild(el('h4', '', 'Endpoint Discovery'));
-    addTelemetryRow(card, 'Paths Probed', pathMod.probedCount);
-    addTelemetryRow(card, 'Exposed Paths Found', pathMod.exposedPaths?.length || 0);
-    addTelemetryRow(card, 'security.txt', pathMod.securityTxtPresent ? 'Present' : 'Missing');
+    card.appendChild(el('h4', '', 'DNS & Email Security'));
+    addTelemetryRow(card, 'Status', dnsMod.skipped ? 'Skipped (IP/Localhost)' : 'Audited');
+    addTelemetryRow(card, 'Domain', dnsMod.domain || '-');
+    addTelemetryRow(card, 'SPF', dnsMod.spf || (dnsMod.skipped ? '-' : 'Missing'));
+    addTelemetryRow(card, 'DMARC', dnsMod.dmarc || (dnsMod.skipped ? '-' : 'Missing'));
+    addTelemetryRow(card, 'CAA Records', dnsMod.caaCount ?? 0);
+    addTelemetryRow(card, 'MX Records', dnsMod.mxCount ?? 0);
+    grid.appendChild(card);
+  }
+
+  if (report.modules.appsec || report.modules.paths) {
+    const card = el('div', 'tele-card');
+    card.appendChild(el('h4', '', 'Endpoint & AppSec Probes'));
+    if (report.modules.paths) {
+      addTelemetryRow(card, 'Paths Probed', report.modules.paths.probedCount);
+      addTelemetryRow(card, 'Exposed Paths Found', report.modules.paths.exposedPaths?.length || 0);
+      addTelemetryRow(card, 'security.txt', report.modules.paths.securityTxtPresent ? 'Present' : 'Missing');
+    }
+    if (report.modules.appsec) {
+      addTelemetryRow(card, 'Open Redirect', report.modules.appsec.openRedirectFound ? 'Vulnerable' : 'None detected');
+      addTelemetryRow(card, 'GraphQL Introspection', report.modules.appsec.graphqlIntrospection ? 'Exposed' : 'Not exposed');
+      addTelemetryRow(card, 'JWTs Inspected', report.modules.appsec.jwtInspectedCount ?? 0);
+    }
     grid.appendChild(card);
   }
 
@@ -380,6 +481,18 @@ function switchSubtab(tab) {
   els.findingsView.classList.toggle('hidden', tab !== 'findings');
   els.portsView.classList.toggle('hidden', tab !== 'ports');
   els.telemetryView.classList.toggle('hidden', tab !== 'telemetry');
+}
+
+function switchLauncherTab(mode) {
+  els.tabTargetBtn.classList.toggle('active', mode === 'target');
+  els.tabSecretBtn.classList.toggle('active', mode === 'secrets');
+  els.tabDepsBtn.classList.toggle('active', mode === 'deps');
+  els.tabLogsBtn.classList.toggle('active', mode === 'logs');
+
+  els.targetScanForm.classList.toggle('hidden', mode !== 'target');
+  els.secretScanForm.classList.toggle('hidden', mode !== 'secrets');
+  els.depScanForm.classList.toggle('hidden', mode !== 'deps');
+  els.logScanForm.classList.toggle('hidden', mode !== 'logs');
 }
 
 async function pollJob(jobId) {
@@ -411,9 +524,11 @@ async function startTargetScan(targetOverride) {
         target,
         ports: els.portsInput.value.trim() || 'top',
         enablePorts: els.optPorts.checked,
+        enableDns: els.optDns.checked,
         enableTls: els.optTls.checked ? undefined : false,
         enableHttp: els.optHttp.checked,
         enablePaths: els.optPaths.checked,
+        enableAppSec: els.optAppSec.checked,
       }),
     });
     const reportId = await pollJob(job.jobId);
@@ -426,20 +541,11 @@ async function startTargetScan(targetOverride) {
   }
 }
 
-// Event bindings
-els.tabTargetBtn.addEventListener('click', () => {
-  els.tabTargetBtn.classList.add('active');
-  els.tabSecretBtn.classList.remove('active');
-  els.targetScanForm.classList.remove('hidden');
-  els.secretScanForm.classList.add('hidden');
-});
-
-els.tabSecretBtn.addEventListener('click', () => {
-  els.tabSecretBtn.classList.add('active');
-  els.tabTargetBtn.classList.remove('active');
-  els.secretScanForm.classList.remove('hidden');
-  els.targetScanForm.classList.add('hidden');
-});
+// Launcher tab bindings
+els.tabTargetBtn.addEventListener('click', () => switchLauncherTab('target'));
+els.tabSecretBtn.addEventListener('click', () => switchLauncherTab('secrets'));
+els.tabDepsBtn.addEventListener('click', () => switchLauncherTab('deps'));
+els.tabLogsBtn.addEventListener('click', () => switchLauncherTab('logs'));
 
 els.targetScanForm.addEventListener('submit', (e) => {
   e.preventDefault();
@@ -472,6 +578,89 @@ els.secretScanForm.addEventListener('submit', async (e) => {
   }
 });
 
+els.depScanForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  showError('');
+  els.runDepScanBtn.disabled = true;
+  setProgress(true, 40, 'Auditing dependency manifests and lockfiles...');
+  try {
+    const report = await apiFetch('/api/dep-scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        directory: els.depDirInput.value.trim() || '.',
+        online: els.optDepOnline.checked,
+      }),
+    });
+    setProgress(true, 100, 'Supply-chain audit complete.');
+    renderReport(report);
+    await refreshHistory();
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    els.runDepScanBtn.disabled = false;
+    setTimeout(() => setProgress(false), 600);
+  }
+});
+
+els.loadSampleLogBtn.addEventListener('click', async () => {
+  showError('');
+  try {
+    const res = await apiFetch('/api/log-sample');
+    els.logTextInput.value = res.sampleLog || '';
+  } catch (err) {
+    showError(err.message);
+  }
+});
+
+els.logScanForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  showError('');
+  els.runLogScanBtn.disabled = true;
+  setProgress(true, 40, 'Running Mini-SIEM signature & brute-force analysis...');
+  try {
+    const payload = {};
+    if (els.logTextInput.value.trim()) payload.logText = els.logTextInput.value;
+    else if (els.logFileInput.value.trim()) payload.filePath = els.logFileInput.value.trim();
+    else payload.useSample = true;
+
+    const report = await apiFetch('/api/log-scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    setProgress(true, 100, 'Log threat analysis complete.');
+    renderReport(report);
+    await refreshHistory();
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    els.runLogScanBtn.disabled = false;
+    setTimeout(() => setProgress(false), 600);
+  }
+});
+
+els.compareSelect.addEventListener('change', async () => {
+  const baselineId = els.compareSelect.value;
+  if (!baselineId || !state.activeReport) {
+    els.diffBanner.classList.add('hidden');
+    clearNode(els.diffBanner);
+    return;
+  }
+  try {
+    const diff = await apiFetch(`/api/scans/${state.activeReport.id}/diff?baseline=${encodeURIComponent(baselineId)}`);
+    clearNode(els.diffBanner);
+    const deltaSign = diff.scoreDelta > 0 ? `+${diff.scoreDelta}` : String(diff.scoreDelta);
+    els.diffBanner.appendChild(el('strong', '', `Baseline Comparison: Score ${deltaSign}`));
+    els.diffBanner.appendChild(el('span', 'tag-chip', `New: ${diff.newCount}`));
+    els.diffBanner.appendChild(el('span', 'tag-chip', `Fixed: ${diff.fixedCount}`));
+    els.diffBanner.appendChild(el('span', 'tag-chip', `Unchanged: ${diff.unchangedCount}`));
+    els.diffBanner.classList.remove('hidden');
+  } catch (err) {
+    showError(err.message);
+  }
+});
+
 els.toggleLabBtn.addEventListener('click', async () => {
   showError('');
   try {
@@ -491,7 +680,7 @@ els.toggleLabBtn.addEventListener('click', async () => {
 
 els.scanLabBtn.addEventListener('click', () => {
   if (!state.labStatus.url) return;
-  els.tabTargetBtn.click();
+  switchLauncherTab('target');
   els.targetInput.value = state.labStatus.url;
   els.portsInput.value = String(state.labStatus.port);
   startTargetScan(state.labStatus.url);

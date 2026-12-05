@@ -1,0 +1,7 @@
+.git
+.aegisprobe
+node_modules
+reports
+*.sarif.json
+.env
+.env.*

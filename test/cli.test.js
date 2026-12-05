@@ -51,3 +51,24 @@ test('CLI secrets returns exit code 2 when --fail-on high triggers and writes SA
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('CLI logs --demo and deps run cleanly without errors', async () => {
+  const { stdout: logsOut } = await execFileAsync(process.execPath, [
+    BIN_PATH,
+    'logs',
+    '--demo',
+    '--no-save',
+    '--no-color',
+  ]);
+  assert.ok(logsOut.includes('SQL Injection Attack Payload'));
+
+  const { stdout: depsOut } = await execFileAsync(process.execPath, [
+    BIN_PATH,
+    'deps',
+    ROOT_DIR,
+    '--no-save',
+    '--no-color',
+  ]);
+  assert.ok(depsOut.includes('AEGISPROBE SECURITY REPORT'));
+  assert.ok(depsOut.includes('Manifests: package.json'));
+});

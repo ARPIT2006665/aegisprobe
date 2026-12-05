@@ -4,9 +4,11 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runTargetScan } from '../core/orchestrator.js';
-import { calculateSecurityScore, sortFindings } from '../core/scoring.js';
+import { calculateSecurityScore, compareScanReports, sortFindings } from '../core/scoring.js';
 import { ScanStorage } from '../core/storage.js';
 import { scanDirectory } from '../scanners/secretScanner.js';
+import { auditDependencies } from '../scanners/depAuditor.js';
+import { analyzeLogFile, analyzeLogText, SAMPLE_ATTACK_LOG } from '../scanners/logAnalyzer.js';
 import { formatJsonReport } from '../reporters/jsonReporter.js';
 import { formatSarifReport } from '../reporters/sarifReporter.js';
 import { formatHtmlReport } from '../reporters/htmlReporter.js';
@@ -33,7 +35,7 @@ function sendJson(res, statusCode, payload) {
   res.end(body);
 }
 
-async function readJsonBody(req, maxBytes = 64 * 1024) {
+async function readJsonBody(req, maxBytes = 512 * 1024) {
   const chunks = [];
   let total = 0;
   for await (const chunk of req) {
@@ -86,11 +88,17 @@ export function createDashboardServer(options = {}) {
         sendJson(res, 200, {
           ok: true,
           tool: 'AegisProbe',
-          version: '1.0.0',
+          version: '1.2.0',
           demoTarget: demoHandle
             ? { running: true, url: demoHandle.url, port: demoHandle.port }
             : { running: false, url: null, port: null },
         });
+        return;
+      }
+
+      // Sample attack log endpoint for Mini-SIEM UI
+      if (method === 'GET' && pathname === '/api/log-sample') {
+        sendJson(res, 200, { sampleLog: SAMPLE_ATTACK_LOG });
         return;
       }
 
@@ -129,6 +137,26 @@ export function createDashboardServer(options = {}) {
       if (method === 'GET' && pathname === '/api/scans') {
         const list = await storage.list(50);
         sendJson(res, 200, { scans: list });
+        return;
+      }
+
+      // Diff two scans
+      const diffMatch = pathname.match(/^\/api\/scans\/([a-zA-Z0-9_-]+)\/diff$/);
+      if (method === 'GET' && diffMatch) {
+        const baselineId = reqUrl.searchParams.get('baseline');
+        if (!baselineId) {
+          sendJson(res, 400, { error: 'Missing "baseline" query parameter.' });
+          return;
+        }
+        const [currentReport, baselineReport] = await Promise.all([
+          storage.getById(diffMatch[1]),
+          storage.getById(baselineId),
+        ]);
+        if (!currentReport || !baselineReport) {
+          sendJson(res, 404, { error: 'One or both scan reports were not found.' });
+          return;
+        }
+        sendJson(res, 200, compareScanReports(currentReport, baselineReport));
         return;
       }
 
@@ -198,9 +226,11 @@ export function createDashboardServer(options = {}) {
         const report = await runTargetScan(body.target, {
           ports: body.ports,
           enablePorts: body.enablePorts !== false,
+          enableDns: body.enableDns !== false,
           enableTls: body.enableTls,
           enableHttp: body.enableHttp !== false,
           enablePaths: body.enablePaths !== false,
+          enableAppSec: body.enableAppSec !== false,
         });
         await storage.save(report);
         sendJson(res, 201, report);
@@ -227,7 +257,6 @@ export function createDashboardServer(options = {}) {
         };
         jobs.set(jobId, jobState);
 
-        // Trim old finished jobs
         if (jobs.size > 40) {
           const oldestKey = jobs.keys().next().value;
           if (oldestKey) jobs.delete(oldestKey);
@@ -236,9 +265,11 @@ export function createDashboardServer(options = {}) {
         runTargetScan(body.target, {
           ports: body.ports,
           enablePorts: body.enablePorts !== false,
+          enableDns: body.enableDns !== false,
           enableTls: body.enableTls,
           enableHttp: body.enableHttp !== false,
           enablePaths: body.enablePaths !== false,
+          enableAppSec: body.enableAppSec !== false,
           onProgress: (evt) => {
             jobState.phase = evt.phase;
             jobState.percent = evt.percent;
@@ -289,7 +320,7 @@ export function createDashboardServer(options = {}) {
           id: crypto.randomUUID(),
           type: 'secret-scan',
           tool: 'AegisProbe',
-          version: '1.0.0',
+          version: '1.2.0',
           startedAt,
           completedAt: new Date().toISOString(),
           durationMs: Date.now() - startMs,
@@ -297,6 +328,81 @@ export function createDashboardServer(options = {}) {
           filesScanned: resScan.filesScanned,
           skippedFiles: resScan.skippedFiles,
           commitsScanned: resScan.commitsScanned,
+          summary,
+          findings,
+        };
+        await storage.save(report);
+        sendJson(res, 201, report);
+        return;
+      }
+
+      // Dependency & Supply-Chain audit
+      if (method === 'POST' && pathname === '/api/dep-scan') {
+        const body = await readJsonBody(req);
+        const dirPath = body.directory || '.';
+        const startMs = Date.now();
+        const startedAt = new Date().toISOString();
+
+        const resDeps = await auditDependencies(dirPath, {
+          online: Boolean(body.online),
+        });
+        const findings = sortFindings(resDeps.findings);
+        const summary = calculateSecurityScore(findings);
+        const report = {
+          id: crypto.randomUUID(),
+          type: 'dep-scan',
+          tool: 'AegisProbe',
+          version: '1.2.0',
+          startedAt,
+          completedAt: new Date().toISOString(),
+          durationMs: Date.now() - startMs,
+          rootDir: resDeps.rootDir,
+          inspectedFiles: resDeps.inspectedFiles,
+          npmDependenciesCount: resDeps.npmDependenciesCount,
+          lockPackagesCount: resDeps.lockPackagesCount,
+          pythonDependenciesCount: resDeps.pythonDependenciesCount,
+          osvStatus: resDeps.osvStatus,
+          cveMatches: resDeps.cveMatches,
+          summary,
+          findings,
+        };
+        await storage.save(report);
+        sendJson(res, 201, report);
+        return;
+      }
+
+      // Mini-SIEM Log Threat Analyzer
+      if (method === 'POST' && pathname === '/api/log-scan') {
+        const body = await readJsonBody(req);
+        const startMs = Date.now();
+        const startedAt = new Date().toISOString();
+
+        let resLogs;
+        if (body.useSample) {
+          resLogs = analyzeLogText(SAMPLE_ATTACK_LOG, { source: 'sample-attack.log' });
+        } else if (typeof body.logText === 'string' && body.logText.trim()) {
+          resLogs = analyzeLogText(body.logText, { source: body.source || 'pasted-logs' });
+        } else if (body.filePath) {
+          resLogs = await analyzeLogFile(body.filePath);
+        } else {
+          sendJson(res, 400, { error: 'Provide logText, filePath, or useSample: true.' });
+          return;
+        }
+
+        const findings = sortFindings(resLogs.findings);
+        const summary = calculateSecurityScore(findings);
+        const report = {
+          id: crypto.randomUUID(),
+          type: 'log-scan',
+          tool: 'AegisProbe',
+          version: '1.2.0',
+          startedAt,
+          completedAt: new Date().toISOString(),
+          durationMs: Date.now() - startMs,
+          rootDir: resLogs.source,
+          linesAnalyzed: resLogs.linesAnalyzed,
+          uniqueIps: resLogs.uniqueIps,
+          topIps: resLogs.topIps,
           summary,
           findings,
         };

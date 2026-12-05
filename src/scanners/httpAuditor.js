@@ -616,6 +616,8 @@ export async function auditHttp(target, options = {}) {
     cors: corsStatus,
     allowedMethods,
     scriptsScanned: scriptUrls.length,
+    rawCookies,
+    bodyPreview: finalResponse.body.slice(0, 65536),
     findings,
   };
 }

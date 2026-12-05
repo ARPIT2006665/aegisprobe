@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AegisProbe — Security Posture &amp; SOC Dashboard</title>
+  <title>AegisProbe v1.2 — Security Posture, SIEM &amp; Supply-Chain SOC Dashboard</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -18,7 +18,7 @@
         </div>
         <div>
           <h1>AegisProbe</h1>
-          <p class="subtitle">Security Posture Scanner, Secret Auditor &amp; Attack Surface Lab</p>
+          <p class="subtitle">Attack Surface Scanner, Supply-Chain Auditor, Mini-SIEM &amp; Practice Lab</p>
         </div>
       </div>
 
@@ -43,15 +43,17 @@
 
         <section class="panel notice-panel">
           <h3>Authorized Use Only</h3>
-          <p>Only scan targets, ports, and repositories you own or have explicit written authorization to test. Use the built-in Practice Lab for instant local verification.</p>
+          <p>Only scan targets, ports, logs, and repositories you own or have explicit written authorization to test. Use the built-in Practice Lab or Sample Attack Log for safe local verification.</p>
         </section>
       </aside>
 
       <section class="workspace">
         <section class="panel scan-launcher">
           <div class="tabs">
-            <button id="tabTargetBtn" class="tab active" type="button">Web &amp; Network Target Scan</button>
-            <button id="tabSecretBtn" class="tab" type="button">Repository Secret Audit</button>
+            <button id="tabTargetBtn" class="tab active" type="button">Web &amp; Network</button>
+            <button id="tabSecretBtn" class="tab" type="button">Repo Secrets</button>
+            <button id="tabDepsBtn" class="tab" type="button">Supply-Chain Deps</button>
+            <button id="tabLogsBtn" class="tab" type="button">Mini-SIEM Logs</button>
           </div>
 
           <form id="targetScanForm" class="scan-form">
@@ -70,10 +72,12 @@
             </div>
 
             <div class="options-row">
-              <label class="check"><input id="optPorts" type="checkbox" checked /> TCP Port &amp; Banner Scan</label>
-              <label class="check"><input id="optTls" type="checkbox" checked /> TLS / X.509 Audit</label>
-              <label class="check"><input id="optHttp" type="checkbox" checked /> HTTP Headers, CORS &amp; Cookies</label>
-              <label class="check"><input id="optPaths" type="checkbox" checked /> Exposed Files Probe</label>
+              <label class="check"><input id="optPorts" type="checkbox" checked /> TCP Ports</label>
+              <label class="check"><input id="optDns" type="checkbox" checked /> DNS (SPF/DMARC/CAA)</label>
+              <label class="check"><input id="optTls" type="checkbox" checked /> TLS / X.509</label>
+              <label class="check"><input id="optHttp" type="checkbox" checked /> HTTP &amp; CORS</label>
+              <label class="check"><input id="optPaths" type="checkbox" checked /> Exposed Paths</label>
+              <label class="check"><input id="optAppSec" type="checkbox" checked /> Open Redirect, GraphQL &amp; JWT</label>
             </div>
           </form>
 
@@ -97,6 +101,41 @@
             </div>
           </form>
 
+          <form id="depScanForm" class="scan-form hidden">
+            <div class="input-row">
+              <div class="field grow">
+                <label for="depDirInput">Project Directory (package.json / lockfile / requirements.txt)</label>
+                <input id="depDirInput" type="text" value="." placeholder="Path to project folder (e.g. .)" required />
+              </div>
+              <div class="field submit-field">
+                <button id="runDepScanBtn" class="btn btn-primary" type="submit">Audit Dependencies</button>
+              </div>
+            </div>
+
+            <div class="options-row">
+              <label class="check"><input id="optDepOnline" type="checkbox" /> Query OSV.dev API for Known CVEs (Online)</label>
+            </div>
+          </form>
+
+          <form id="logScanForm" class="scan-form hidden">
+            <div class="field">
+              <div class="panel-header" style="margin-bottom: 4px;">
+                <label for="logTextInput">Paste Web / SSH / JSON Logs</label>
+                <button id="loadSampleLogBtn" class="btn btn-secondary btn-sm" type="button">Load Sample Attack Log</button>
+              </div>
+              <textarea id="logTextInput" rows="4" placeholder="Paste Apache/Nginx access logs, SSH auth logs, or JSON logs..."></textarea>
+            </div>
+            <div class="input-row" style="margin-top: 10px;">
+              <div class="field grow">
+                <label for="logFileInput">Or Local Log File Path</label>
+                <input id="logFileInput" type="text" placeholder="Optional path (e.g. ./access.log)" />
+              </div>
+              <div class="field submit-field">
+                <button id="runLogScanBtn" class="btn btn-primary" type="submit">Analyze Threats</button>
+              </div>
+            </div>
+          </form>
+
           <div id="progressBarWrap" class="progress-wrap hidden">
             <div class="progress-meta">
               <span id="progressMessage">Initializing...</span>
@@ -112,7 +151,7 @@
 
         <section id="emptyStatePanel" class="panel empty-state">
           <h2>Ready for Security Assessment</h2>
-          <p>Enter an authorized URL/host above, audit a local codebase for leaked tokens, or click <strong>Start Practice Lab</strong> in the top-right to launch a safe local vulnerable server and scan it live.</p>
+          <p>Launch a web &amp; network posture scan, audit repository secrets or dependencies, analyze threat logs with Mini-SIEM, or click <strong>Start Practice Lab</strong> for instant local testing.</p>
         </section>
 
         <div id="reportContainer" class="hidden">
@@ -139,9 +178,14 @@
                   <button id="exportJsonBtn" class="btn btn-secondary btn-sm" type="button">Export JSON</button>
                   <button id="exportSarifBtn" class="btn btn-secondary btn-sm" type="button">Export SARIF (GitHub)</button>
                   <button id="exportHtmlBtn" class="btn btn-secondary btn-sm" type="button">Export HTML Report</button>
+                  <select id="compareSelect" class="compare-select" aria-label="Compare with baseline scan">
+                    <option value="">Compare with baseline...</option>
+                  </select>
                 </div>
               </div>
             </div>
+
+            <div id="diffBanner" class="diff-banner hidden"></div>
 
             <div class="kpi-grid">
               <button class="kpi-card kpi-critical" data-sev="CRITICAL" type="button">
@@ -172,7 +216,7 @@
               <div class="subtabs">
                 <button id="viewFindingsBtn" class="subtab active" type="button">Findings</button>
                 <button id="viewPortsBtn" class="subtab" type="button">Ports &amp; Network</button>
-                <button id="viewTelemetryBtn" class="subtab" type="button">HTTP &amp; TLS Telemetry</button>
+                <button id="viewTelemetryBtn" class="subtab" type="button">Posture &amp; Telemetry</button>
               </div>
               <div class="filter-controls">
                 <input id="findingSearchInput" type="search" placeholder="Filter findings..." />

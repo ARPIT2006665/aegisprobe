@@ -28,5 +28,11 @@ jobs:
       - name: Run end-to-end Practice Lab self-test
         run: node bin/aegis.js demo --self-test --no-color
 
+      - name: Run Mini-SIEM sample log threat analysis
+        run: node bin/aegis.js logs --demo --no-save --no-color
+
+      - name: Audit repository dependencies
+        run: node bin/aegis.js deps . --no-save --fail-on high --no-color
+
       - name: Dogfood AegisProbe secret scanner on repository
         run: node bin/aegis.js secrets . --no-save --fail-on high --no-color

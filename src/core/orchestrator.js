@@ -5,6 +5,8 @@ import { scanPorts } from '../scanners/portScanner.js';
 import { auditTls } from '../scanners/tlsAuditor.js';
 import { auditHttp } from '../scanners/httpAuditor.js';
 import { probeSensitivePaths } from '../scanners/pathProber.js';
+import { auditDns } from '../scanners/dnsAuditor.js';
+import { probeAppSec } from '../scanners/appSecProber.js';
 
 function deduplicateFindings(findings) {
   const seen = new Set();
@@ -27,6 +29,8 @@ function deduplicateFindings(findings) {
  *   enableTls?: boolean,
  *   enableHttp?: boolean,
  *   enablePaths?: boolean,
+ *   enableDns?: boolean,
+ *   enableAppSec?: boolean,
  *   timeoutMs?: number,
  *   onProgress?: (event: { phase: string, percent: number, message: string }) => void
  * }} [options]
@@ -41,12 +45,16 @@ export async function runTargetScan(rawTarget, options = {}) {
   const enablePorts = options.enablePorts !== false && options.ports !== false;
   const enableHttp = options.enableHttp !== false;
   const enablePaths = options.enablePaths !== false;
+  const enableDns = options.enableDns !== false;
+  const enableAppSec = options.enableAppSec !== false;
 
   const findings = [];
   let portScan = null;
   let tlsAudit = null;
   let httpAudit = null;
   let pathAudit = null;
+  let dnsAudit = null;
+  let appSecAudit = null;
 
   // 1. Port Scan
   if (enablePorts) {
@@ -65,7 +73,21 @@ export async function runTargetScan(rawTarget, options = {}) {
     findings.push(...portScan.findings);
   }
 
-  // 2. HTTP & Headers Audit
+  // 2. DNS Posture Audit (public domains)
+  if (enableDns) {
+    onProgress({
+      phase: 'dns',
+      percent: 28,
+      message: `Auditing DNS SPF, DMARC, CAA & CNAME records for ${target.hostname}...`,
+    });
+    dnsAudit = await auditDns(target.hostname, {
+      timeoutMs,
+      isLocalhost: target.isLocalhost,
+    });
+    findings.push(...dnsAudit.findings);
+  }
+
+  // 3. HTTP & Headers Audit
   let effectiveBaseUrl = target.baseUrl;
   if (enableHttp) {
     onProgress({
@@ -80,7 +102,7 @@ export async function runTargetScan(rawTarget, options = {}) {
     }
   }
 
-  // 3. TLS / SSL Audit
+  // 4. TLS / SSL Audit
   const finalIsHttps = effectiveBaseUrl.startsWith('https://');
   const openPort443 = portScan?.openPorts?.some((p) => p.port === 443);
   const shouldAuditTls =
@@ -91,7 +113,7 @@ export async function runTargetScan(rawTarget, options = {}) {
     const tlsPort = target.protocol === 'https:' ? target.port : 443;
     onProgress({
       phase: 'tls',
-      percent: 65,
+      percent: 62,
       message: `Inspecting TLS protocol, ciphers, and X.509 certificate on ${target.hostname}:${tlsPort}...`,
     });
     tlsAudit = await auditTls(target.hostname, tlsPort, {
@@ -101,15 +123,30 @@ export async function runTargetScan(rawTarget, options = {}) {
     findings.push(...tlsAudit.findings);
   }
 
-  // 4. Sensitive Path Probing
+  // 5. Sensitive Path Probing
   if (enablePaths && (!httpAudit || httpAudit.reachable)) {
     onProgress({
       phase: 'paths',
-      percent: 85,
+      percent: 78,
       message: `Probing exposed files & misconfigurations on ${effectiveBaseUrl}...`,
     });
     pathAudit = await probeSensitivePaths(effectiveBaseUrl, { timeoutMs });
     findings.push(...pathAudit.findings);
+  }
+
+  // 6. Active AppSec Probes (Open Redirect, GraphQL Introspection, JWT Weakness)
+  if (enableAppSec && (!httpAudit || httpAudit.reachable)) {
+    onProgress({
+      phase: 'appsec',
+      percent: 90,
+      message: `Checking Open Redirects, GraphQL introspection & JWT weaknesses on ${effectiveBaseUrl}...`,
+    });
+    appSecAudit = await probeAppSec(effectiveBaseUrl, {
+      timeoutMs,
+      sampleBody: httpAudit?.bodyPreview || '',
+      setCookieHeaders: httpAudit?.rawCookies || [],
+    });
+    findings.push(...appSecAudit.findings);
   }
 
   const normalizedFindings = sortFindings(deduplicateFindings(findings));
@@ -126,7 +163,7 @@ export async function runTargetScan(rawTarget, options = {}) {
     id: crypto.randomUUID(),
     type: 'target-scan',
     tool: 'AegisProbe',
-    version: '1.0.0',
+    version: '1.2.0',
     startedAt,
     completedAt: new Date().toISOString(),
     durationMs,
@@ -140,6 +177,17 @@ export async function runTargetScan(rawTarget, options = {}) {
             closedCount: portScan.closedCount,
             filteredCount: portScan.filteredCount,
             durationMs: portScan.durationMs,
+          }
+        : null,
+      dns: dnsAudit
+        ? {
+            skipped: dnsAudit.skipped,
+            reason: dnsAudit.reason || null,
+            domain: dnsAudit.domain || null,
+            spf: dnsAudit.spf,
+            dmarc: dnsAudit.dmarc,
+            caaCount: dnsAudit.caa?.length || 0,
+            mxCount: dnsAudit.mx?.length || 0,
           }
         : null,
       tls: tlsAudit
@@ -169,6 +217,13 @@ export async function runTargetScan(rawTarget, options = {}) {
             probedCount: pathAudit.probedCount,
             exposedPaths: pathAudit.exposedPaths,
             securityTxtPresent: pathAudit.securityTxtPresent,
+          }
+        : null,
+      appsec: appSecAudit
+        ? {
+            openRedirectFound: appSecAudit.openRedirectFound,
+            graphqlIntrospection: appSecAudit.graphqlIntrospection,
+            jwtInspectedCount: appSecAudit.jwtInspectedCount,
           }
         : null,
     },

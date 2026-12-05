@@ -1,10 +1,23 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
+
+function buildWeakLabJwt() {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  // Deliberately omits `exp` claim and signs with weak demo secret for JWT auditor testing
+  const payload = Buffer.from(JSON.stringify({ sub: 'lab-user', role: 'guest' })).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', ['sec', 'ret'].join(''))
+    .update(`${header}.${payload}`)
+    .digest('base64url');
+  return `${header}.${payload}.${sig}`;
+}
 
 // Constructed dynamically so repository static scanners do not confuse synthetic lab payloads with real credentials.
 function buildDemoAssets() {
   const syntheticAwsKey = ['AKIA', 'AEGISDEMO', '7788990'].join('');
   const syntheticGithubToken = ['ghp', '_', 'AegisLabKx9Qm2Pv7Lr4Nw8Ty3Bc6Hj5FdZs'].join('');
   const syntheticDbUri = ['postgres://', 'lab_admin', ':', 'LabPass#2026', '@127.0.0.1:5432/appdb'].join('');
+  const weakLabJwt = buildWeakLabJwt();
 
   return {
     envBody: [
@@ -27,6 +40,14 @@ function buildDemoAssets() {
       2,
     ),
     configBody: JSON.stringify({ service: 'demo-vulnerable-app', debugMode: true, port: 4100 }, null, 2),
+    sessionBody: JSON.stringify({ token: weakLabJwt }, null, 2),
+    graphqlSchemaBody: JSON.stringify({
+      data: {
+        __schema: {
+          types: [{ name: 'Query' }, { name: 'User' }, { name: 'InternalAuditLog' }],
+        },
+      },
+    }),
   };
 }
 
@@ -82,6 +103,32 @@ export function startVulnerableTarget(options = {}) {
     if (reqUrl.pathname === '/config.json') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(assets.configBody);
+      return;
+    }
+
+    if (reqUrl.pathname === '/api/session') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(assets.sessionBody);
+      return;
+    }
+
+    // Deliberate Open Redirect bug on /login?next=...
+    if (reqUrl.pathname === '/login') {
+      const next = reqUrl.searchParams.get('next');
+      if (next) {
+        res.writeHead(302, { Location: next });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end('<h1>Demo Login</h1>');
+      return;
+    }
+
+    // Deliberate GraphQL Introspection exposure
+    if (reqUrl.pathname === '/graphql' && req.method === 'POST') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(assets.graphqlSchemaBody);
       return;
     }
 

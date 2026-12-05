@@ -60,15 +60,47 @@ test('Dashboard API supports health, practice lab lifecycle, scanning, exports, 
     const secReport = await secRes.json();
     assert.ok(secReport.findings.some((f) => f.id === 'SEC-GOOGLE-API-KEY'));
 
-    // 6. List and delete scan
+    // 6. Supply-Chain dep scan + SIEM log scan + diff API
+    await fs.writeFile(
+      path.join(tmpRepoDir, 'package.json'),
+      JSON.stringify({ name: 'test', dependencies: { badpkg: '*' } }),
+      'utf8',
+    );
+    const depRes = await fetch(`${dashboard.url}/api/dep-scan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ directory: tmpRepoDir, online: false }),
+    });
+    assert.equal(depRes.status, 201);
+    const depReport = await depRes.json();
+    assert.ok(depReport.findings.some((f) => f.id === 'DEP-UNPINNED-BADPKG'));
+
+    const sampleRes = await fetch(`${dashboard.url}/api/log-sample`);
+    assert.equal(sampleRes.status, 200);
+
+    const logRes = await fetch(`${dashboard.url}/api/log-scan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ useSample: true }),
+    });
+    assert.equal(logRes.status, 201);
+    const logReport = await logRes.json();
+    assert.ok(logReport.findings.some((f) => f.id === 'SIEM-SQLI-PROBE'));
+
+    const diffRes = await fetch(`${dashboard.url}/api/scans/${scanReport.id}/diff?baseline=${secReport.id}`);
+    assert.equal(diffRes.status, 200);
+    const diffJson = await diffRes.json();
+    assert.ok(diffJson.newCount >= 5);
+
+    // 7. List and delete scan
     const listRes = await fetch(`${dashboard.url}/api/scans`);
     const listJson = await listRes.json();
-    assert.equal(listJson.scans.length, 2);
+    assert.equal(listJson.scans.length, 4);
 
     const delRes = await fetch(`${dashboard.url}/api/scans/${scanReport.id}`, { method: 'DELETE' });
     assert.equal(delRes.status, 200);
 
-    // 7. Stop demo target
+    // 8. Stop demo target
     const labStop = await fetch(`${dashboard.url}/api/demo-target/stop`, { method: 'POST' });
     const labStopped = await labStop.json();
     assert.equal(labStopped.running, false);

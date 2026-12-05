@@ -1,13 +1,25 @@
 export { parseTarget, parsePortSpec, TOP_SECURITY_PORTS } from './core/targetParser.js';
-export { SEVERITIES, SEVERITY_ORDER, createFinding, sortFindings, calculateSecurityScore } from './core/scoring.js';
+export {
+  SEVERITIES,
+  SEVERITY_ORDER,
+  createFinding,
+  sortFindings,
+  calculateSecurityScore,
+  compareScanReports,
+} from './core/scoring.js';
 export { runTargetScan } from './core/orchestrator.js';
 export { ScanStorage } from './core/storage.js';
+export { installPreCommitHook, uninstallPreCommitHook, getPreCommitHookStatus } from './core/gitHook.js';
 
 export { scanPorts } from './scanners/portScanner.js';
 export { auditTls } from './scanners/tlsAuditor.js';
 export { auditHttp, sendHttpRequest } from './scanners/httpAuditor.js';
 export { probeSensitivePaths } from './scanners/pathProber.js';
-export { scanText, scanDirectory, redactSecret, calculateShannonEntropy } from './scanners/secretScanner.js';
+export { auditDns } from './scanners/dnsAuditor.js';
+export { probeAppSec, inspectJwtToken } from './scanners/appSecProber.js';
+export { auditDependencies } from './scanners/depAuditor.js';
+export { analyzeLogText, analyzeLogFile, SAMPLE_ATTACK_LOG } from './scanners/logAnalyzer.js';
+export { scanText, scanDirectory, scanStagedDiff, redactSecret, calculateShannonEntropy } from './scanners/secretScanner.js';
 
 export { formatJsonReport } from './reporters/jsonReporter.js';
 export { formatSarifReport } from './reporters/sarifReporter.js';

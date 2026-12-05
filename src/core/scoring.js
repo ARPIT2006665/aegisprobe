@@ -116,3 +116,52 @@ export function calculateSecurityScore(findings) {
     counts,
   };
 }
+
+/**
+ * Compares two scan reports (current vs baseline) to compute score delta, new regressions, and fixed findings.
+ * @param {object} currentReport
+ * @param {object} previousReport
+ */
+export function compareScanReports(currentReport, previousReport) {
+  const keyOf = (f) => `${f.id}::${f.severity}::${f.title}`;
+  const prevMap = new Map();
+  for (const f of previousReport?.findings || []) {
+    const k = keyOf(f);
+    if (!prevMap.has(k)) prevMap.set(k, f);
+  }
+
+  const currMap = new Map();
+  for (const f of currentReport?.findings || []) {
+    const k = keyOf(f);
+    if (!currMap.has(k)) currMap.set(k, f);
+  }
+
+  const newFindings = [];
+  const unchangedFindings = [];
+  const fixedFindings = [];
+
+  for (const [k, f] of currMap.entries()) {
+    if (prevMap.has(k)) unchangedFindings.push(f);
+    else newFindings.push(f);
+  }
+
+  for (const [k, f] of prevMap.entries()) {
+    if (!currMap.has(k)) fixedFindings.push(f);
+  }
+
+  const currScore = currentReport?.summary?.score ?? 0;
+  const prevScore = previousReport?.summary?.score ?? 0;
+
+  return {
+    currentId: currentReport?.id,
+    previousId: previousReport?.id,
+    scoreDelta: currScore - prevScore,
+    currentScore: currScore,
+    previousScore: prevScore,
+    newCount: newFindings.length,
+    fixedCount: fixedFindings.length,
+    unchangedCount: unchangedFindings.length,
+    newFindings: sortFindings(newFindings),
+    fixedFindings: sortFindings(fixedFindings),
+  };
+}

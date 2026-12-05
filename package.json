@@ -1,7 +1,7 @@
 {
   "name": "aegisprobe",
-  "version": "1.0.0",
-  "description": "Zero-dependency cybersecurity posture scanner, secret leak auditor, TLS/header inspector, and interactive SOC web dashboard.",
+  "version": "1.2.0",
+  "description": "Zero-dependency cybersecurity posture scanner, secret & dependency auditor, Mini-SIEM log analyzer, and interactive SOC web dashboard.",
   "type": "module",
   "main": "./src/index.js",
   "bin": {
@@ -11,6 +11,8 @@
     "start": "node bin/aegis.js dashboard",
     "scan": "node bin/aegis.js scan",
     "secrets": "node bin/aegis.js secrets",
+    "deps": "node bin/aegis.js deps",
+    "logs": "node bin/aegis.js logs",
     "demo": "node bin/aegis.js demo",
     "test": "node --test test/*.test.js"
   },

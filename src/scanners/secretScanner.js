@@ -420,3 +420,63 @@ async function scanGitHistory(repoDir, maxCommits) {
     return { commitsScanned: 0, matches: [], findings: [] };
   }
 }
+
+/**
+ * Scans currently staged Git changes (`git diff --cached`) for secret leaks (used by pre-commit hook).
+ * @param {string} [repoDir='.']
+ */
+export async function scanStagedDiff(repoDir = '.') {
+  const resolvedRoot = path.resolve(repoDir);
+  const { stdout } = await execFileAsync(
+    'git',
+    ['-C', resolvedRoot, 'diff', '--cached', '--unified=0', '--no-color'],
+    { maxBuffer: 10 * 1024 * 1024 },
+  );
+
+  if (!stdout || !stdout.trim()) {
+    return {
+      rootDir: resolvedRoot,
+      filesScanned: 0,
+      skippedFiles: 0,
+      commitsScanned: 0,
+      matches: [],
+      findings: [],
+    };
+  }
+
+  let currentFile = 'staged-diff';
+  const stagedFiles = new Set();
+  const matches = [];
+  const findings = [];
+  let lineBuffer = [];
+
+  const flushFile = () => {
+    if (lineBuffer.length === 0) return;
+    const res = scanText(lineBuffer.join('\n'), { source: `staged:${currentFile}` });
+    matches.push(...res.matches);
+    findings.push(...res.findings);
+    lineBuffer = [];
+  };
+
+  for (const line of stdout.split(/\r?\n/)) {
+    if (line.startsWith('+++ b/')) {
+      flushFile();
+      currentFile = line.slice(6);
+      stagedFiles.add(currentFile);
+      continue;
+    }
+    if (line.startsWith('+') && !line.startsWith('+++')) {
+      lineBuffer.push(line.slice(1));
+    }
+  }
+  flushFile();
+
+  return {
+    rootDir: resolvedRoot,
+    filesScanned: stagedFiles.size,
+    skippedFiles: 0,
+    commitsScanned: 0,
+    matches,
+    findings,
+  };
+}

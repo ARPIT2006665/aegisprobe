@@ -4,7 +4,10 @@ import path from 'node:path';
 import { runTargetScan } from './core/orchestrator.js';
 import { calculateSecurityScore, SEVERITY_ORDER, sortFindings } from './core/scoring.js';
 import { ScanStorage } from './core/storage.js';
-import { scanDirectory } from './scanners/secretScanner.js';
+import { getPreCommitHookStatus, installPreCommitHook, uninstallPreCommitHook } from './core/gitHook.js';
+import { scanDirectory, scanStagedDiff } from './scanners/secretScanner.js';
+import { auditDependencies } from './scanners/depAuditor.js';
+import { analyzeLogFile, analyzeLogText, SAMPLE_ATTACK_LOG } from './scanners/logAnalyzer.js';
 import { formatJsonReport } from './reporters/jsonReporter.js';
 import { formatSarifReport } from './reporters/sarifReporter.js';
 import { formatHtmlReport } from './reporters/htmlReporter.js';
@@ -14,20 +17,25 @@ import { createDashboardServer } from './server/app.js';
 
 function printHelp() {
   console.log(`
-AegisProbe v1.0.0 — Security Posture Scanner, Secret Auditor & SOC Dashboard
+AegisProbe v1.2.0 — Security Posture Scanner, Secret Auditor, Mini-SIEM & SOC Dashboard
 
 Usage:
-  aegis scan <url-or-host> [options]     Run full port, TLS, HTTP, header & path audit
-  aegis secrets [dir] [options]          Scan local repository & git history for leaked secrets
-  aegis dashboard [options]              Launch interactive SOC Web Dashboard
-  aegis demo [options]                   Start safe local vulnerable lab target
+  aegis scan <url-or-host> [options]        Run Port, DNS, TLS, HTTP, Path & AppSec audit
+  aegis secrets [dir] [options]             Scan local repo, staged diff, or git history for leaks
+  aegis deps [dir] [options]                Audit dependencies for supply-chain risks & CVEs
+  aegis logs [file] [options]               Analyze web/SSH/JSON logs for attack signatures
+  aegis hook <install|uninstall|status>     Manage Git pre-commit secret guard hook
+  aegis dashboard [options]                 Launch interactive SOC Web Dashboard
+  aegis demo [options]                      Start safe local vulnerable lab target
 
 Scan Options:
   --ports <spec>       Port list/range (e.g. "top", "80,443,8000-8010")
   --no-ports           Skip TCP port scanning
+  --no-dns             Skip DNS SPF/DMARC/CAA/CNAME checks
   --no-tls             Skip TLS/SSL certificate inspection
   --no-http            Skip HTTP headers/CORS/cookie inspection
   --no-paths           Skip sensitive endpoint probing
+  --no-appsec          Skip Open Redirect, GraphQL & JWT probes
   --format <fmt>       Output format: table | json | sarif | html (default: table)
   --output <file>      Write report to file path
   --fail-on <sev>      Exit code 2 if findings >= severity (critical|high|medium|low)
@@ -35,11 +43,18 @@ Scan Options:
   --no-color           Disable ANSI colors in terminal output
 
 Secrets Options:
+  --staged             Scan only staged git changes (git diff --cached)
   --git-history        Also scan recent git commit diffs
   --max-commits <n>    Number of commits to scan when --git-history is set (default: 20)
-  --format <fmt>       Output format: table | json | sarif | html (default: table)
-  --output <file>      Write report to file path
-  --fail-on <sev>      Exit code 2 if findings >= severity
+
+Deps Options:
+  --online             Query OSV.dev public API for known CVEs
+
+Logs Options:
+  --demo               Run Mini-SIEM analysis against built-in sample attack log
+
+Hook Options:
+  --force              Overwrite existing non-AegisProbe pre-commit hook
 
 Dashboard / Demo Options:
   --port <n>           Listening port (dashboard default: 4040, demo default: 4100)
@@ -108,35 +123,13 @@ function shouldFail(findings, threshold) {
   return findings.some((f) => (SEVERITY_ORDER[f.severity] || 0) >= minWeight);
 }
 
-async function handleScan(positional, flags) {
-  const target = positional[0];
-  if (!target) {
-    throw new Error('Missing target. Example: aegis scan http://127.0.0.1:4100');
-  }
-
-  const format = String(flags.format || 'table').toLowerCase();
-  const isPrettyCli = format === 'table' && !flags.output;
-
-  const report = await runTargetScan(target, {
-    ports: flags.ports === false ? false : flags.ports,
-    enablePorts: flags.ports !== false,
-    enableTls: flags.tls !== false ? undefined : false,
-    enableHttp: flags.http !== false,
-    enablePaths: flags.paths !== false,
-    onProgress: isPrettyCli
-      ? (evt) => {
-          if (evt.phase !== 'done') {
-            process.stderr.write(`[${String(evt.percent).padStart(3)}%] ${evt.message}\n`);
-          }
-        }
-      : undefined,
-  });
-
+async function emitAndFinalizeReport(report, flags) {
   if (flags.save !== false) {
     const storage = new ScanStorage();
     await storage.save(report);
   }
 
+  const format = String(flags.format || 'table').toLowerCase();
   const rendered = formatByKind(report, format, flags.color === false);
   if (flags.output) {
     const outPath = path.resolve(String(flags.output));
@@ -153,16 +146,47 @@ async function handleScan(positional, flags) {
   return 0;
 }
 
+async function handleScan(positional, flags) {
+  const target = positional[0];
+  if (!target) {
+    throw new Error('Missing target. Example: aegis scan http://127.0.0.1:4100');
+  }
+
+  const format = String(flags.format || 'table').toLowerCase();
+  const isPrettyCli = format === 'table' && !flags.output;
+
+  const report = await runTargetScan(target, {
+    ports: flags.ports === false ? false : flags.ports,
+    enablePorts: flags.ports !== false,
+    enableDns: flags.dns !== false,
+    enableTls: flags.tls !== false ? undefined : false,
+    enableHttp: flags.http !== false,
+    enablePaths: flags.paths !== false,
+    enableAppSec: flags.appsec !== false,
+    onProgress: isPrettyCli
+      ? (evt) => {
+          if (evt.phase !== 'done') {
+            process.stderr.write(`[${String(evt.percent).padStart(3)}%] ${evt.message}\n`);
+          }
+        }
+      : undefined,
+  });
+
+  return emitAndFinalizeReport(report, flags);
+}
+
 async function handleSecrets(positional, flags) {
   const dir = positional[0] || '.';
   const startMs = Date.now();
   const startedAt = new Date().toISOString();
   const maxCommits = flags['max-commits'] ? Number(flags['max-commits']) : 20;
 
-  const res = await scanDirectory(dir, {
-    includeGitHistory: Boolean(flags['git-history']),
-    maxCommits,
-  });
+  const res = flags.staged
+    ? await scanStagedDiff(dir)
+    : await scanDirectory(dir, {
+        includeGitHistory: Boolean(flags['git-history']),
+        maxCommits,
+      });
 
   const findings = sortFindings(res.findings);
   const summary = calculateSecurityScore(findings);
@@ -170,7 +194,7 @@ async function handleSecrets(positional, flags) {
     id: crypto.randomUUID(),
     type: 'secret-scan',
     tool: 'AegisProbe',
-    version: '1.0.0',
+    version: '1.2.0',
     startedAt,
     completedAt: new Date().toISOString(),
     durationMs: Date.now() - startMs,
@@ -182,26 +206,104 @@ async function handleSecrets(positional, flags) {
     findings,
   };
 
-  if (flags.save !== false) {
-    const storage = new ScanStorage();
-    await storage.save(report);
-  }
+  return emitAndFinalizeReport(report, flags);
+}
 
-  const format = String(flags.format || 'table').toLowerCase();
-  const rendered = formatByKind(report, format, flags.color === false);
-  if (flags.output) {
-    const outPath = path.resolve(String(flags.output));
-    await fs.mkdir(path.dirname(outPath), { recursive: true });
-    await fs.writeFile(outPath, rendered, 'utf8');
-    console.log(`Secret audit report saved to ${outPath}`);
+async function handleDeps(positional, flags) {
+  const dir = positional[0] || '.';
+  const startMs = Date.now();
+  const startedAt = new Date().toISOString();
+
+  const res = await auditDependencies(dir, {
+    online: Boolean(flags.online),
+  });
+  const findings = sortFindings(res.findings);
+  const summary = calculateSecurityScore(findings);
+
+  const report = {
+    id: crypto.randomUUID(),
+    type: 'dep-scan',
+    tool: 'AegisProbe',
+    version: '1.2.0',
+    startedAt,
+    completedAt: new Date().toISOString(),
+    durationMs: Date.now() - startMs,
+    rootDir: res.rootDir,
+    inspectedFiles: res.inspectedFiles,
+    npmDependenciesCount: res.npmDependenciesCount,
+    lockPackagesCount: res.lockPackagesCount,
+    pythonDependenciesCount: res.pythonDependenciesCount,
+    osvStatus: res.osvStatus,
+    cveMatches: res.cveMatches,
+    summary,
+    findings,
+  };
+
+  return emitAndFinalizeReport(report, flags);
+}
+
+async function handleLogs(positional, flags) {
+  const startMs = Date.now();
+  const startedAt = new Date().toISOString();
+  let res;
+
+  if (flags.demo) {
+    res = analyzeLogText(SAMPLE_ATTACK_LOG, { source: 'sample-attack.log' });
   } else {
-    console.log(rendered);
+    const logFile = positional[0];
+    if (!logFile) {
+      throw new Error('Missing log file path. Example: aegis logs access.log (or use --demo)');
+    }
+    res = await analyzeLogFile(logFile);
   }
 
-  if (shouldFail(report.findings, flags['fail-on'])) {
-    return 2;
+  const findings = sortFindings(res.findings);
+  const summary = calculateSecurityScore(findings);
+  const report = {
+    id: crypto.randomUUID(),
+    type: 'log-scan',
+    tool: 'AegisProbe',
+    version: '1.2.0',
+    startedAt,
+    completedAt: new Date().toISOString(),
+    durationMs: Date.now() - startMs,
+    rootDir: res.source,
+    linesAnalyzed: res.linesAnalyzed,
+    uniqueIps: res.uniqueIps,
+    topIps: res.topIps,
+    summary,
+    findings,
+  };
+
+  return emitAndFinalizeReport(report, flags);
+}
+
+async function handleHook(positional, flags) {
+  const action = positional[0] || 'status';
+  const dir = positional[1] || '.';
+
+  if (action === 'install') {
+    const res = await installPreCommitHook(dir, { force: Boolean(flags.force) });
+    console.log(`Pre-commit hook installed at ${res.hookPath}`);
+    return 0;
   }
-  return 0;
+  if (action === 'uninstall') {
+    const res = await uninstallPreCommitHook(dir);
+    console.log(res.removed ? `Removed hook at ${res.hookPath}` : res.reason);
+    return 0;
+  }
+  if (action === 'status') {
+    const status = await getPreCommitHookStatus(dir);
+    console.log(
+      status.installed
+        ? `AegisProbe pre-commit hook is ACTIVE at ${status.hookPath}`
+        : status.customHookPresent
+          ? `Custom non-AegisProbe hook exists at ${status.hookPath}`
+          : `No pre-commit hook installed in ${status.repoDir}`,
+    );
+    return 0;
+  }
+  throw new Error(`Unknown hook action "${action}". Use install, uninstall, or status.`);
 }
 
 async function handleDashboard(flags) {
@@ -263,6 +365,9 @@ export async function runCli(argv = process.argv.slice(2)) {
   const rest = positional.slice(1);
   if (command === 'scan') return handleScan(rest, flags);
   if (command === 'secrets') return handleSecrets(rest, flags);
+  if (command === 'deps') return handleDeps(rest, flags);
+  if (command === 'logs') return handleLogs(rest, flags);
+  if (command === 'hook') return handleHook(rest, flags);
   if (command === 'dashboard') return handleDashboard(flags);
   if (command === 'demo') return handleDemo(flags);
 

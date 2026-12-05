@@ -58,6 +58,14 @@ export function formatTerminalReport(report, options = {}) {
     lines.push(
       `  Files Scanned: ${report.filesScanned || 0}  |  Skipped: ${report.skippedFiles || 0}  |  Git Commits Scanned: ${report.commitsScanned || 0}`,
     );
+  } else if (report.type === 'dep-scan') {
+    lines.push(
+      `  Manifests: ${(report.inspectedFiles || []).join(', ') || 'None'}  |  npm: ${report.npmDependenciesCount || 0}  |  Lockfile: ${report.lockPackagesCount || 0}  |  OSV: ${report.osvStatus || 'offline'}`,
+    );
+  } else if (report.type === 'log-scan') {
+    lines.push(
+      `  Lines Analyzed: ${report.linesAnalyzed || 0}  |  Unique IPs: ${report.uniqueIps || 0}`,
+    );
   }
 
   const openPorts = report.modules?.ports?.openPorts;
