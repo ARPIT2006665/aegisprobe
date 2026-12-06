@@ -9,9 +9,11 @@ import { ScanStorage } from '../core/storage.js';
 import { scanDirectory } from '../scanners/secretScanner.js';
 import { auditDependencies } from '../scanners/depAuditor.js';
 import { analyzeLogFile, analyzeLogText, SAMPLE_ATTACK_LOG } from '../scanners/logAnalyzer.js';
+import { scanSastDirectory } from '../scanners/sastScanner.js';
 import { formatJsonReport } from '../reporters/jsonReporter.js';
 import { formatSarifReport } from '../reporters/sarifReporter.js';
 import { formatHtmlReport } from '../reporters/htmlReporter.js';
+import { formatMarkdownReport } from '../reporters/markdownReporter.js';
 import { startVulnerableTarget } from '../demo/vulnerableTarget.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -185,6 +187,14 @@ export function createDashboardServer(options = {}) {
           res.end(formatHtmlReport(report));
           return;
         }
+        if (fmt === 'md' || fmt === 'markdown') {
+          res.writeHead(200, {
+            'Content-Type': 'text/markdown; charset=utf-8',
+            'Content-Disposition': `attachment; filename="aegisprobe-${report.id.slice(0, 8)}.md"`,
+          });
+          res.end(formatMarkdownReport(report));
+          return;
+        }
         res.writeHead(200, {
           'Content-Type': 'application/json; charset=utf-8',
           'Content-Disposition': `attachment; filename="aegisprobe-${report.id.slice(0, 8)}.json"`,
@@ -320,7 +330,7 @@ export function createDashboardServer(options = {}) {
           id: crypto.randomUUID(),
           type: 'secret-scan',
           tool: 'AegisProbe',
-          version: '1.2.0',
+          version: '1.3.0',
           startedAt,
           completedAt: new Date().toISOString(),
           durationMs: Date.now() - startMs,
@@ -352,7 +362,7 @@ export function createDashboardServer(options = {}) {
           id: crypto.randomUUID(),
           type: 'dep-scan',
           tool: 'AegisProbe',
-          version: '1.2.0',
+          version: '1.3.0',
           startedAt,
           completedAt: new Date().toISOString(),
           durationMs: Date.now() - startMs,
@@ -395,7 +405,7 @@ export function createDashboardServer(options = {}) {
           id: crypto.randomUUID(),
           type: 'log-scan',
           tool: 'AegisProbe',
-          version: '1.2.0',
+          version: '1.3.0',
           startedAt,
           completedAt: new Date().toISOString(),
           durationMs: Date.now() - startMs,
@@ -403,6 +413,36 @@ export function createDashboardServer(options = {}) {
           linesAnalyzed: resLogs.linesAnalyzed,
           uniqueIps: resLogs.uniqueIps,
           topIps: resLogs.topIps,
+          summary,
+          findings,
+        };
+        await storage.save(report);
+        sendJson(res, 201, report);
+        return;
+      }
+
+      // Code & CI/CD SAST audit
+      if (method === 'POST' && pathname === '/api/sast-scan') {
+        const body = await readJsonBody(req);
+        const dirPath = body.directory || '.';
+        const startMs = Date.now();
+        const startedAt = new Date().toISOString();
+
+        const resSast = await scanSastDirectory(dirPath, {
+          includeTests: Boolean(body.includeTests),
+        });
+        const findings = sortFindings(resSast.findings);
+        const summary = calculateSecurityScore(findings);
+        const report = {
+          id: crypto.randomUUID(),
+          type: 'sast-scan',
+          tool: 'AegisProbe',
+          version: '1.3.0',
+          startedAt,
+          completedAt: new Date().toISOString(),
+          durationMs: Date.now() - startMs,
+          rootDir: resSast.rootDir,
+          filesScanned: resSast.filesScanned,
           summary,
           findings,
         };

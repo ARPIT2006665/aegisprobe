@@ -30,7 +30,36 @@ function buildDemoAssets() {
       '// AegisProbe Local Practice Target Client Script',
       `window.__LAB_GH_TOKEN__ = "${syntheticGithubToken}";`,
       'console.log("Demo app initialized");',
+      '//# sourceMappingURL=/app.js.map',
     ].join('\n'),
+    sourceMapBody: JSON.stringify(
+      {
+        version: 3,
+        file: 'app.js',
+        sources: ['src/lab-client.js'],
+        mappings: 'AAAA',
+        names: [],
+      },
+      null,
+      2,
+    ),
+    jwksBody: JSON.stringify(
+      {
+        keys: [
+          {
+            kty: 'RSA',
+            use: 'sig',
+            alg: 'RS256',
+            kid: 'lab-weak-rsa-1024',
+            // 128-byte (1024-bit) public modulus only — intentionally below 2048-bit baseline
+            n: Buffer.alloc(128, 7).toString('base64url'),
+            e: 'AQAB',
+          },
+        ],
+      },
+      null,
+      2,
+    ),
     actuatorBody: JSON.stringify(
       {
         activeProfiles: ['dev'],
@@ -138,13 +167,32 @@ export function startVulnerableTarget(options = {}) {
       return;
     }
 
+    if (reqUrl.pathname === '/app.js.map') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(assets.sourceMapBody);
+      return;
+    }
+
+    if (reqUrl.pathname === '/.well-known/jwks.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(assets.jwksBody);
+      return;
+    }
+
     if (reqUrl.pathname === '/') {
       // Deliberate insecure cookie (missing HttpOnly & SameSite)
+      const forwardedHost = req.headers['x-forwarded-host'] || req.headers['x-host'];
+      const safeReflectedHost =
+        typeof forwardedHost === 'string' && /^[a-z0-9.-]+(?::\d+)?$/i.test(forwardedHost.trim())
+          ? forwardedHost.trim()
+          : null;
+      const canonicalTag = safeReflectedHost ? `\n  <link rel="canonical" href="http://${safeReflectedHost}/" />` : '';
+
       res.setHeader('Set-Cookie', 'session_token=demo_session_9911; Path=/');
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(`<!DOCTYPE html>
 <html>
-<head><title>AegisProbe Practice Vulnerable Target</title></head>
+<head><title>AegisProbe Practice Vulnerable Target</title>${canonicalTag}</head>
 <body>
   <h1>AegisProbe Practice Vulnerable Lab</h1>
   <p>This local service intentionally exposes misconfigurations for security scanner testing.</p>

@@ -1,18 +1,52 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import { createFinding } from '../core/scoring.js';
+import { sendHttpRequest } from './httpAuditor.js';
 
 const DANGLING_CNAME_PROVIDERS = [
   'herokuapp.com',
   'herokudns.com',
   'github.io',
   'azurewebsites.net',
+  'azureedge.net',
+  'trafficmanager.net',
+  'blob.core.windows.net',
   'cloudapp.net',
   's3.amazonaws.com',
+  's3-website',
+  'cloudfront.net',
+  'fastly.net',
+  'myshopify.com',
+  'shops.myshopify.com',
   'netlify.app',
   'vercel.app',
+  'vercel-dns.com',
+  'surge.sh',
+  'bitbucket.io',
+  'ghost.io',
+  'zendesk.com',
+  'helpscoutdocs.com',
+  'statuspage.io',
+  'readthedocs.io',
+  'webflow.io',
   'pantheonsite.io',
   'unbouncepages.com',
+];
+
+const TAKEOVER_HTTP_FINGERPRINTS = [
+  { provider: 'AWS S3', regex: /NoSuchBucket|The specified bucket does not exist/i },
+  { provider: 'Heroku', regex: /No such app|herokucdn\.com\/error-pages\/no-such-app\.html/i },
+  { provider: 'GitHub Pages', regex: /There isn't a GitHub Pages site here\./i },
+  { provider: 'Shopify', regex: /Sorry, this shop is currently unavailable\./i },
+  { provider: 'Fastly', regex: /Fastly error: unknown domain:/i },
+  { provider: 'Azure', regex: /404 Web Site not found/i },
+  { provider: 'Pantheon', regex: /404 error unknown site!|The gods are wise, but do not know of the site which you seek/i },
+  { provider: 'Surge.sh', regex: /project not found/i },
+  { provider: 'Ghost', regex: /The thing you were looking for is no longer here, or never was/i },
+  { provider: 'Zendesk', regex: /Help Center Closed|Oops, this help center no longer exists/i },
+  { provider: 'ReadTheDocs', regex: /unknown to Read the Docs/i },
+  { provider: 'Bitbucket', regex: /Repository not found/i },
+  { provider: 'Vercel', regex: /DEPLOYMENT_NOT_FOUND|The deployment could not be found/i },
 ];
 
 function createDefaultResolver(timeoutMs) {
@@ -213,12 +247,21 @@ export async function auditDns(hostname, options = {}) {
   const mxRes = await safeDns(() => resolver.resolveMx(rootDomain));
   const mxRecords = mxRes.ok ? mxRes.data.sort((a, b) => a.priority - b.priority) : [];
 
-  // 5. Dangling CNAME / Subdomain Takeover Check on cleanHost
-  const cnameRes = await safeDns(() => resolver.resolveCname(cleanHost));
-  const cnameTargets = cnameRes.ok ? cnameRes.data : [];
-  for (const target of cnameTargets) {
-    const lowerTarget = String(target).toLowerCase();
-    const isKnownSaas = DANGLING_CNAME_PROVIDERS.some((p) => lowerTarget.endsWith(p));
+  // 5. Recursive CNAME Chain & Subdomain Takeover Verification on cleanHost
+  const cnameChain = [];
+  let cursorHost = cleanHost;
+  for (let hop = 0; hop < 5; hop++) {
+    const cnameRes = await safeDns(() => resolver.resolveCname(cursorHost));
+    if (!cnameRes.ok || !Array.isArray(cnameRes.data) || cnameRes.data.length === 0) break;
+    const nextTarget = String(cnameRes.data[0]).replace(/\.$/, '');
+    if (cnameChain.includes(nextTarget)) break;
+    cnameChain.push(nextTarget);
+    cursorHost = nextTarget;
+  }
+
+  for (const target of cnameChain) {
+    const lowerTarget = target.toLowerCase();
+    const isKnownSaas = DANGLING_CNAME_PROVIDERS.some((p) => lowerTarget.includes(p));
     const resolveTarget = await safeDns(() => resolver.resolve4(target));
     if (!resolveTarget.ok && (resolveTarget.code === 'ENOTFOUND' || resolveTarget.code === 'ENODATA')) {
       findings.push(
@@ -229,14 +272,43 @@ export async function auditDns(hostname, options = {}) {
             ? 'Potential Subdomain Takeover (Dangling SaaS CNAME)'
             : 'Dangling Unresolvable CNAME Record',
           severity: isKnownSaas ? 'HIGH' : 'MEDIUM',
-          description: `"${cleanHost}" points via CNAME to "${target}", which does not resolve (${resolveTarget.code}).`,
-          evidence: `${cleanHost} CNAME -> ${target} (${resolveTarget.code})`,
+          description: `"${cleanHost}" points via CNAME chain (${cnameChain.join(' -> ')}) to "${target}", which does not resolve (${resolveTarget.code}).`,
+          evidence: `${cleanHost} CNAME -> ${cnameChain.join(' -> ')} (${resolveTarget.code})`,
           remediation: 'Remove the stale CNAME record or reclaim the target resource immediately.',
           cwe: 'CWE-350',
           owasp: 'A05:2021 Security Misconfiguration',
           location: cleanHost,
         }),
       );
+      break;
+    }
+
+    // Even when CNAME resolves to a shared SaaS IP, verify HTTP response for unclaimed service fingerprints
+    if (isKnownSaas && options.checkTakeoverHttp !== false) {
+      const fetcher = options.httpFetcher || ((u) => sendHttpRequest(u, { timeoutMs: 3000 }));
+      try {
+        const res = await fetcher(`https://${cleanHost}`).catch(() => fetcher(`http://${cleanHost}`));
+        const fp = res?.body ? TAKEOVER_HTTP_FINGERPRINTS.find((item) => item.regex.test(res.body)) : null;
+        if (fp) {
+          findings.push(
+            createFinding({
+              id: 'DNS-SUBDOMAIN-TAKEOVER',
+              category: 'DNS & Email Security',
+              title: `Confirmed Subdomain Takeover Fingerprint (${fp.provider})`,
+              severity: 'HIGH',
+              description: `"${cleanHost}" CNAME points to "${target}" and returns an unclaimed ${fp.provider} error page.`,
+              evidence: `${cleanHost} -> ${target} | Fingerprint matched: ${fp.provider}`,
+              remediation: `Deprovision the CNAME record for "${cleanHost}" or re-claim the ${fp.provider} resource immediately.`,
+              cwe: 'CWE-350',
+              owasp: 'A05:2021 Security Misconfiguration',
+              location: cleanHost,
+            }),
+          );
+          break;
+        }
+      } catch {
+        // non-fatal takeover check
+      }
     }
   }
 
@@ -248,7 +320,7 @@ export async function auditDns(hostname, options = {}) {
     dmarc,
     caa: caaRecords,
     mx: mxRecords,
-    cname: cnameTargets,
+    cname: cnameChain,
     findings,
   };
 }

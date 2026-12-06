@@ -71,4 +71,21 @@ test('CLI logs --demo and deps run cleanly without errors', async () => {
   ]);
   assert.ok(depsOut.includes('AEGISPROBE SECURITY REPORT'));
   assert.ok(depsOut.includes('Manifests: package.json'));
+
+  const tmpSast = await fs.mkdtemp(path.join(os.tmpdir(), 'aegis-cli-sast-'));
+  try {
+    await fs.writeFile(path.join(tmpSast, 'danger.js'), 'export function run(x) { return eval(x); }\n', 'utf8');
+    const { stdout: sastMd } = await execFileAsync(process.execPath, [
+      BIN_PATH,
+      'sast',
+      tmpSast,
+      '--no-save',
+      '--format',
+      'md',
+    ]);
+    assert.ok(sastMd.includes('# AegisProbe Security Assessment Report'));
+    assert.ok(sastMd.includes('SAST-JS-CODE-EXEC'));
+  } finally {
+    await fs.rm(tmpSast, { recursive: true, force: true });
+  }
 });

@@ -104,6 +104,14 @@ const SECRET_RULES = [
     remediation: 'Revoke the Slack token in the Slack App dashboard and store tokens securely in server environment secrets.',
   },
   {
+    id: 'SEC-SLACK-APP-TOKEN',
+    name: 'Slack App-Level Token',
+    severity: 'HIGH',
+    pattern: /\b(xapp-\d+-[A-Z0-9]+-\d+-[a-z0-9]+)\b/g,
+    cwe: 'CWE-798',
+    remediation: 'Revoke the Slack app-level token in Slack App Settings and store it securely in server secrets.',
+  },
+  {
     id: 'SEC-SLACK-WEBHOOK',
     name: 'Slack Incoming Webhook URL',
     severity: 'MEDIUM',
@@ -112,12 +120,69 @@ const SECRET_RULES = [
     remediation: 'Regenerate the Slack webhook URL and keep webhook endpoints out of public repositories and client bundles.',
   },
   {
+    id: 'SEC-GOOGLE-OAUTH-TOKEN',
+    name: 'Google OAuth2 Access Token',
+    severity: 'HIGH',
+    pattern: /\b(ya29\.[0-9A-Za-z\-_.]{20,})\b/g,
+    cwe: 'CWE-798',
+    remediation: 'Revoke the exposed Google OAuth token and never log or commit runtime access tokens.',
+  },
+  {
+    id: 'SEC-SQUARE-TOKEN',
+    name: 'Square OAuth / Access Token',
+    severity: 'CRITICAL',
+    pattern: /\b(sq0atp-[0-9A-Za-z_-]{22}|sq0csp-[0-9A-Za-z_-]{43})\b/g,
+    cwe: 'CWE-798',
+    remediation: 'Revoke the Square token in the Square Developer Dashboard immediately.',
+  },
+  {
+    id: 'SEC-NPM-TOKEN',
+    name: 'npm Access Token',
+    severity: 'CRITICAL',
+    pattern: /\b(npm_[A-Za-z0-9]{36})\b/g,
+    cwe: 'CWE-798',
+    remediation: 'Revoke the npm automation/publish token immediately and use granular OIDC/CI secrets.',
+  },
+  {
+    id: 'SEC-PYPI-TOKEN',
+    name: 'PyPI API Token',
+    severity: 'CRITICAL',
+    pattern: /\b(pypi-AgEIcHlwaS5vcmc[A-Za-z0-9\-_]{50,})\b/g,
+    cwe: 'CWE-798',
+    remediation: 'Revoke the PyPI token in Account Settings and migrate to PyPI Trusted Publishers (OIDC).',
+  },
+  {
+    id: 'SEC-HUGGINGFACE-TOKEN',
+    name: 'Hugging Face Access Token',
+    severity: 'HIGH',
+    pattern: /\b(hf_[A-Za-z0-9]{34})\b/g,
+    cwe: 'CWE-798',
+    remediation: 'Revoke the Hugging Face token and pass runtime tokens via environment variables.',
+  },
+  {
+    id: 'SEC-MAILGUN-KEY',
+    name: 'Mailgun API Key',
+    severity: 'HIGH',
+    pattern: /\b(key-[0-9a-zA-Z]{32})\b/g,
+    minEntropy: 3.4,
+    cwe: 'CWE-798',
+    remediation: 'Rotate the Mailgun API key immediately.',
+  },
+  {
     id: 'SEC-PRIVATE-KEY',
     name: 'Private Cryptographic Key Block',
     severity: 'CRITICAL',
-    pattern: /(-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----[\s\S]{0,120})/g,
+    pattern: /(-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]{0,120})/g,
     cwe: 'CWE-321',
     remediation: 'Remove the private key immediately, revoke/reissue any associated certificates or SSH keys, and purge from git history.',
+  },
+  {
+    id: 'SEC-GCP-SERVICE-ACCOUNT',
+    name: 'GCP Service Account JSON Credentials',
+    severity: 'CRITICAL',
+    pattern: /("type"\s*:\s*"service_account"[\s\S]{0,300}"private_key_id"\s*:\s*"[^"]+")/g,
+    cwe: 'CWE-798',
+    remediation: 'Revoke the GCP service account key in IAM and use Workload Identity Federation instead of JSON key files.',
   },
   {
     id: 'SEC-SENDGRID-KEY',
@@ -136,6 +201,15 @@ const SECRET_RULES = [
     remediation: 'Rotate the database password immediately and supply connection strings via secret management or environment variables.',
   },
   {
+    id: 'SEC-URL-QUERY-TOKEN',
+    name: 'Secret or Token Embedded in URL Query String',
+    severity: 'HIGH',
+    pattern: /[?&](?:token|api_key|apikey|access_token|auth_token|client_secret|secret)=([A-Za-z0-9._\-~+/]{16,})/gi,
+    minEntropy: 3.3,
+    cwe: 'CWE-598',
+    remediation: 'Pass tokens in Authorization headers or POST bodies rather than URL query parameters that leak in logs and Referer headers.',
+  },
+  {
     id: 'SEC-JWT-TOKEN',
     name: 'Hardcoded JSON Web Token (JWT)',
     severity: 'MEDIUM',
@@ -150,6 +224,14 @@ const SECRET_RULES = [
     pattern: /\b(?:api_?key|secret_?key|access_?token|auth_?token|client_?secret|jwt_?secret|private_?key|db_?password|password|passwd)\b\s*[:=]\s*['"]([A-Za-z0-9!@#$%^&*()_+\-=\[\]{}|;:,.<>?/~`]{8,})['"]/gi,
     cwe: 'CWE-798',
     remediation: 'Replace hardcoded credentials with environment variables or a secret vault, and rotate any exposed values.',
+  },
+  {
+    id: 'SEC-ENV-UNQUOTED-SECRET',
+    name: 'Unquoted Secret Assignment in Config / Env',
+    severity: 'HIGH',
+    pattern: /^[A-Z0-9_]*(?:API_?KEY|SECRET_?KEY|ACCESS_?TOKEN|AUTH_?TOKEN|CLIENT_?SECRET|JWT_?SECRET|DB_?PASSWORD|PASSWORD|PASSWD)\s*=\s*([^\s'"`#${}<>]{8,})/gm,
+    cwe: 'CWE-798',
+    remediation: 'Do not store unquoted plaintext secrets in tracked files; load credentials via runtime environment variables.',
   },
 ];
 
@@ -236,6 +318,11 @@ export function scanText(text, options = {}) {
         continue;
       }
 
+      const entropyVal = Number(calculateShannonEntropy(captured).toFixed(2));
+      if (rule.minEntropy && entropyVal < rule.minEntropy) {
+        continue;
+      }
+
       const line = baseLine + getLineNumber(text, m.index);
       const dedupeKey = `${rule.id}:${line}:${captured.slice(0, 12)}`;
       if (seenKeys.has(dedupeKey)) continue;
@@ -248,7 +335,7 @@ export function scanText(text, options = {}) {
         source,
         line,
         redacted: redactSecret(captured),
-        entropy: Number(calculateShannonEntropy(captured).toFixed(2)),
+        entropy: entropyVal,
         cwe: rule.cwe,
         remediation: rule.remediation,
       });
@@ -355,8 +442,34 @@ export async function scanDirectory(rootDir, options = {}) {
         continue;
       }
 
-      filesScanned += 1;
       const relativePath = path.relative(resolvedRoot, fullPath).replace(/\\/g, '/');
+      const baseName = entry.name.toLowerCase();
+      if (
+        (baseName === '.env' || (baseName.startsWith('.env.') && !/(?:example|sample|template)$/.test(baseName))) ||
+        baseName === 'terraform.tfstate' ||
+        baseName === '.htpasswd' ||
+        baseName === 'id_rsa' ||
+        baseName === 'id_ed25519' ||
+        ext === '.pem' ||
+        ext === '.key'
+      ) {
+        allFindings.push(
+          createFinding({
+            id: 'SEC-SENSITIVE-ARTIFACT-FILE',
+            category: 'Secrets & Leaks',
+            title: `Sensitive Secret / Key Artifact Present (${entry.name})`,
+            severity: 'HIGH',
+            description: `Potentially sensitive file "${relativePath}" exists inside the repository directory.`,
+            evidence: `Artifact path: ${relativePath}`,
+            remediation: 'Keep private key, env, and state files out of repositories and exclude them in .gitignore.',
+            cwe: 'CWE-200',
+            owasp: 'A02:2021 Cryptographic Failures',
+            location: relativePath,
+          }),
+        );
+      }
+
+      filesScanned += 1;
       const result = scanText(buffer.toString('utf8'), { source: relativePath });
       allMatches.push(...result.matches);
       allFindings.push(...result.findings);

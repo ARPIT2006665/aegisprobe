@@ -145,6 +145,7 @@ export async function runTargetScan(rawTarget, options = {}) {
       timeoutMs,
       sampleBody: httpAudit?.bodyPreview || '',
       setCookieHeaders: httpAudit?.rawCookies || [],
+      responseHeaders: httpAudit?.headers || null,
     });
     findings.push(...appSecAudit.findings);
   }
@@ -163,7 +164,7 @@ export async function runTargetScan(rawTarget, options = {}) {
     id: crypto.randomUUID(),
     type: 'target-scan',
     tool: 'AegisProbe',
-    version: '1.2.0',
+    version: '1.3.0',
     startedAt,
     completedAt: new Date().toISOString(),
     durationMs,
@@ -188,6 +189,7 @@ export async function runTargetScan(rawTarget, options = {}) {
             dmarc: dnsAudit.dmarc,
             caaCount: dnsAudit.caa?.length || 0,
             mxCount: dnsAudit.mx?.length || 0,
+            cnameCount: dnsAudit.cname?.length || 0,
           }
         : null,
       tls: tlsAudit
@@ -210,6 +212,7 @@ export async function runTargetScan(rawTarget, options = {}) {
             cors: httpAudit.cors || null,
             allowedMethods: httpAudit.allowedMethods || [],
             scriptsScanned: httpAudit.scriptsScanned || 0,
+            sourceMapsExposed: httpAudit.sourceMapsExposed || 0,
           }
         : null,
       paths: pathAudit

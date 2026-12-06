@@ -4,6 +4,7 @@ import { calculateSecurityScore, createFinding } from '../src/core/scoring.js';
 import { formatJsonReport } from '../src/reporters/jsonReporter.js';
 import { formatSarifReport } from '../src/reporters/sarifReporter.js';
 import { formatHtmlReport } from '../src/reporters/htmlReporter.js';
+import { formatMarkdownReport } from '../src/reporters/markdownReporter.js';
 import { formatTerminalReport } from '../src/reporters/terminalReporter.js';
 
 function makeSampleReport() {
@@ -54,4 +55,11 @@ test('reporters output valid JSON, SARIF v2.1.0, XSS-safe HTML, and clean termin
   const term = formatTerminalReport(report, { noColor: true });
   assert.ok(term.includes('AEGISPROBE SECURITY REPORT'));
   assert.ok(term.includes('[HIGH]'));
+  assert.ok(term.includes('CVSS'));
+
+  const md = formatMarkdownReport(report);
+  assert.ok(md.includes('# AegisProbe Security Assessment Report'));
+  assert.ok(md.includes('CVSS v3.1'));
+  assert.ok(md.includes('curl'));
+  assert.equal(sarif.runs[0].tool.driver.rules[0].properties['security-severity'], String(report.findings[0].cvss.score.toFixed(1)));
 });

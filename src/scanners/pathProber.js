@@ -3,9 +3,18 @@ import { createFinding } from '../core/scoring.js';
 import { sendHttpRequest } from './httpAuditor.js';
 import { scanText } from './secretScanner.js';
 
+function isHtmlPage(body) {
+  return /^\s*<!doctype\s+html|^\s*<html/i.test(String(body || ''));
+}
+
+function isSoft404Body(body) {
+  return /(?:page\s+not\s+found|404\s+not\s+found|cannot\s+(?:get|find)\s+\/)/i.test(String(body || '').slice(0, 1200));
+}
+
 const SENSITIVE_PATH_CHECKS = [
   {
     path: '/.env',
+    extGroup: 'txt',
     id: 'EXPOSED-ENV-FILE',
     title: 'Environment Configuration File (/.env) Exposed',
     severity: 'CRITICAL',
@@ -16,6 +25,7 @@ const SENSITIVE_PATH_CHECKS = [
   },
   {
     path: '/.env.local',
+    extGroup: 'txt',
     id: 'EXPOSED-ENV-LOCAL',
     title: 'Local Environment File (/.env.local) Exposed',
     severity: 'CRITICAL',
@@ -25,7 +35,41 @@ const SENSITIVE_PATH_CHECKS = [
       status === 200 && !isHtmlPage(body) && /^[A-Z0-9_]{2,}\s*=\s*.+/m.test(body),
   },
   {
+    path: '/.env.production',
+    extGroup: 'txt',
+    id: 'EXPOSED-ENV-PROD',
+    title: 'Production Environment File (/.env.production) Exposed',
+    severity: 'CRITICAL',
+    cwe: 'CWE-200',
+    remediation: 'Deny HTTP access to all .env* files and rotate exposed production credentials immediately.',
+    validate: (status, _headers, body) =>
+      status === 200 && !isHtmlPage(body) && /^[A-Z0-9_]{2,}\s*=\s*.+/m.test(body),
+  },
+  {
+    path: '/.npmrc',
+    extGroup: 'txt',
+    id: 'EXPOSED-NPMRC',
+    title: 'npm Configuration (/.npmrc) Publicly Exposed',
+    severity: 'CRITICAL',
+    cwe: 'CWE-200',
+    remediation: 'Block dotfiles in web root and revoke any exposed npm registry tokens.',
+    validate: (status, _headers, body) =>
+      status === 200 && !isHtmlPage(body) && /(?:registry=|_authToken|\/\/.*:_auth)/i.test(body),
+  },
+  {
+    path: '/.htpasswd',
+    extGroup: 'txt',
+    id: 'EXPOSED-HTPASSWD',
+    title: 'HTTP Basic Auth Password File (/.htpasswd) Exposed',
+    severity: 'CRITICAL',
+    cwe: 'CWE-522',
+    remediation: 'Move .htpasswd outside the web root and deny dotfile access.',
+    validate: (status, _headers, body) =>
+      status === 200 && !isHtmlPage(body) && /^[^:\s]+:(?:\$apr1\$|\$2[aby]\$|\{SHA\})/m.test(body),
+  },
+  {
     path: '/.git/HEAD',
+    extGroup: 'none',
     id: 'EXPOSED-GIT-HEAD',
     title: 'Git Repository Metadata (/.git/HEAD) Exposed',
     severity: 'CRITICAL',
@@ -36,6 +80,7 @@ const SENSITIVE_PATH_CHECKS = [
   },
   {
     path: '/.git/config',
+    extGroup: 'none',
     id: 'EXPOSED-GIT-CONFIG',
     title: 'Git Repository Config (/.git/config) Exposed',
     severity: 'HIGH',
@@ -45,7 +90,30 @@ const SENSITIVE_PATH_CHECKS = [
       status === 200 && (/\[core\]/i.test(body) || /\[remote\s+"/i.test(body)),
   },
   {
+    path: '/.DS_Store',
+    extGroup: 'none',
+    id: 'EXPOSED-DS-STORE',
+    title: 'macOS Directory Metadata (/.DS_Store) Exposed',
+    severity: 'LOW',
+    cwe: 'CWE-200',
+    remediation: 'Remove .DS_Store files from deployment artifacts and block dotfile requests.',
+    validate: (status, _headers, body) =>
+      status === 200 && body.includes('Bud1'),
+  },
+  {
+    path: '/terraform.tfstate',
+    extGroup: 'json',
+    id: 'EXPOSED-TERRAFORM-STATE',
+    title: 'Terraform State File (/terraform.tfstate) Exposed',
+    severity: 'CRITICAL',
+    cwe: 'CWE-200',
+    remediation: 'Store Terraform state exclusively in encrypted remote backends (S3/GCS/TF Cloud), never web servers.',
+    validate: (status, _headers, body) =>
+      status === 200 && body.includes('"terraform_version"') && body.includes('"resources"'),
+  },
+  {
     path: '/package.json',
+    extGroup: 'json',
     id: 'EXPOSED-PACKAGE-JSON',
     title: 'Node.js Manifest (/package.json) Publicly Readable',
     severity: 'LOW',
@@ -62,7 +130,30 @@ const SENSITIVE_PATH_CHECKS = [
     },
   },
   {
+    path: '/Dockerfile',
+    extGroup: 'none',
+    id: 'EXPOSED-DOCKERFILE',
+    title: 'Container Build File (/Dockerfile) Publicly Accessible',
+    severity: 'LOW',
+    cwe: 'CWE-200',
+    remediation: 'Exclude build manifests from static web server roots.',
+    validate: (status, _headers, body) =>
+      status === 200 && !isHtmlPage(body) && /^FROM\s+\S+/m.test(body),
+  },
+  {
+    path: '/docker-compose.yml',
+    extGroup: 'yml',
+    id: 'EXPOSED-DOCKER-COMPOSE',
+    title: 'Docker Compose Manifest (/docker-compose.yml) Exposed',
+    severity: 'MEDIUM',
+    cwe: 'CWE-200',
+    remediation: 'Do not serve infrastructure manifests over HTTP.',
+    validate: (status, _headers, body) =>
+      status === 200 && !isHtmlPage(body) && /^services:\s*$/m.test(body),
+  },
+  {
     path: '/actuator/env',
+    extGroup: 'json',
     id: 'EXPOSED-SPRING-ACTUATOR-ENV',
     title: 'Spring Boot Actuator /actuator/env Exposed',
     severity: 'CRITICAL',
@@ -73,6 +164,7 @@ const SENSITIVE_PATH_CHECKS = [
   },
   {
     path: '/actuator/health',
+    extGroup: 'json',
     id: 'EXPOSED-ACTUATOR-HEALTH',
     title: 'Actuator Health Endpoint Publicly Accessible',
     severity: 'INFO',
@@ -82,7 +174,31 @@ const SENSITIVE_PATH_CHECKS = [
       status === 200 && /"status"\s*:\s*"(UP|DOWN|OUT_OF_SERVICE)"/i.test(body),
   },
   {
+    path: '/actuator/heapdump',
+    method: 'HEAD',
+    extGroup: 'none',
+    id: 'EXPOSED-ACTUATOR-HEAPDUMP',
+    title: 'Spring Boot Actuator /actuator/heapdump Accessible',
+    severity: 'CRITICAL',
+    cwe: 'CWE-200',
+    remediation: 'Disable heapdump actuator in production; memory dumps contain plaintext secrets and session keys.',
+    validate: (status, headers) =>
+      status === 200 && /octet-stream/i.test(String(headers['content-type'] || '')),
+  },
+  {
+    path: '/metrics',
+    extGroup: 'txt',
+    id: 'EXPOSED-PROMETHEUS-METRICS',
+    title: 'Prometheus /metrics Telemetry Exposed',
+    severity: 'LOW',
+    cwe: 'CWE-200',
+    remediation: 'Bind metrics endpoints to internal monitoring interfaces or enforce auth.',
+    validate: (status, _headers, body) =>
+      status === 200 && !isHtmlPage(body) && /^# (?:HELP|TYPE)\s+\w+/m.test(body),
+  },
+  {
     path: '/phpinfo.php',
+    extGroup: 'php',
     id: 'EXPOSED-PHPINFO',
     title: 'PHP Info Diagnostics Page Exposed',
     severity: 'HIGH',
@@ -93,6 +209,7 @@ const SENSITIVE_PATH_CHECKS = [
   },
   {
     path: '/server-status',
+    extGroup: 'none',
     id: 'EXPOSED-APACHE-STATUS',
     title: 'Apache mod_status Diagnostics Exposed',
     severity: 'MEDIUM',
@@ -103,6 +220,7 @@ const SENSITIVE_PATH_CHECKS = [
   },
   {
     path: '/swagger.json',
+    extGroup: 'json',
     id: 'EXPOSED-SWAGGER-JSON',
     title: 'Swagger / OpenAPI Specification Publicly Exposed',
     severity: 'LOW',
@@ -113,6 +231,7 @@ const SENSITIVE_PATH_CHECKS = [
   },
   {
     path: '/openapi.json',
+    extGroup: 'json',
     id: 'EXPOSED-OPENAPI-JSON',
     title: 'OpenAPI Specification Publicly Exposed',
     severity: 'LOW',
@@ -122,7 +241,30 @@ const SENSITIVE_PATH_CHECKS = [
       status === 200 && body.includes('"openapi"') && body.includes('"paths"'),
   },
   {
+    path: '/v2/api-docs',
+    extGroup: 'json',
+    id: 'EXPOSED-SWAGGER-V2-DOCS',
+    title: 'Springfox / Swagger /v2/api-docs Publicly Exposed',
+    severity: 'LOW',
+    cwe: 'CWE-200',
+    remediation: 'Disable Swagger API docs in production profiles.',
+    validate: (status, _headers, body) =>
+      status === 200 && body.includes('"swagger"') && body.includes('"paths"'),
+  },
+  {
+    path: '/swagger-ui.html',
+    extGroup: 'none',
+    id: 'EXPOSED-SWAGGER-UI',
+    title: 'Swagger UI Interactive API Console Exposed',
+    severity: 'LOW',
+    cwe: 'CWE-200',
+    remediation: 'Restrict interactive Swagger UI access in production.',
+    validate: (status, _headers, body) =>
+      status === 200 && /swagger-ui/i.test(body),
+  },
+  {
     path: '/backup.sql',
+    extGroup: 'sql',
     id: 'EXPOSED-BACKUP-SQL',
     title: 'SQL Database Backup (/backup.sql) Exposed',
     severity: 'CRITICAL',
@@ -132,7 +274,19 @@ const SENSITIVE_PATH_CHECKS = [
       status === 200 && /(?:CREATE TABLE|INSERT INTO|-- MySQL dump|-- PostgreSQL database)/i.test(body),
   },
   {
+    path: '/dump.sql',
+    extGroup: 'sql',
+    id: 'EXPOSED-DUMP-SQL',
+    title: 'SQL Database Dump (/dump.sql) Exposed',
+    severity: 'CRITICAL',
+    cwe: 'CWE-530',
+    remediation: 'Remove SQL dump files from static web serving directories immediately.',
+    validate: (status, _headers, body) =>
+      status === 200 && /(?:CREATE TABLE|INSERT INTO|-- MySQL dump|-- PostgreSQL database)/i.test(body),
+  },
+  {
     path: '/config.json',
+    extGroup: 'json',
     id: 'EXPOSED-CONFIG-JSON',
     title: 'Configuration File (/config.json) Exposed',
     severity: 'MEDIUM',
@@ -150,6 +304,7 @@ const SENSITIVE_PATH_CHECKS = [
   },
   {
     path: '/robots.txt',
+    extGroup: 'txt',
     id: 'INFO-ROBOTS-TXT',
     title: 'robots.txt Disallows Sensitive-Looking Routes',
     severity: 'INFO',
@@ -159,10 +314,6 @@ const SENSITIVE_PATH_CHECKS = [
       status === 200 && !isHtmlPage(body) && /^Disallow:\s*\/(?:admin|internal|backup|private|debug)/im.test(body),
   },
 ];
-
-function isHtmlPage(body) {
-  return /^\s*<!doctype\s+html|^\s*<html/i.test(String(body || ''));
-}
 
 function redactSample(body) {
   return String(body || '')
@@ -191,7 +342,7 @@ function isBaselineMatch(baseline, res, bodyHash) {
 }
 
 /**
- * Probes high-value sensitive endpoints with soft-404 baseline calibration to prevent false positives.
+ * Probes high-value sensitive endpoints with multi-extension soft-404 calibration and WAF/429 backoff.
  * @param {string} baseUrl
  * @param {{ timeoutMs?: number, concurrency?: number }} [options]
  */
@@ -200,16 +351,40 @@ export async function probeSensitivePaths(baseUrl, options = {}) {
   const concurrency = Math.max(1, Math.min(options.concurrency || 6, 12));
   const cleanBase = baseUrl.replace(/\/+$/, '');
 
-  // Soft-404 baseline probe
-  let baseline = null;
+  // Multi-extension soft-404 baseline calibration
+  const nonce = crypto.randomBytes(6).toString('hex');
+  const baselineSuffixes = [
+    ['none', ''],
+    ['json', '.json'],
+    ['txt', '.txt'],
+    ['yml', '.yml'],
+    ['sql', '.sql'],
+    ['php', '.php'],
+  ];
+  const baselines = new Map();
+
   try {
-    const nonce = crypto.randomBytes(6).toString('hex');
-    const baseRes = await sendHttpRequest(`${cleanBase}/__aegisprobe_notfound_${nonce}`, { timeoutMs });
-    baseline = {
-      statusCode: baseRes.statusCode,
-      body: baseRes.body,
-      bodyHash: hashBody(baseRes.body),
-    };
+    const primary = await sendHttpRequest(`${cleanBase}/__aegisprobe_notfound_${nonce}`, { timeoutMs });
+    baselines.set('none', {
+      statusCode: primary.statusCode,
+      body: primary.body,
+      bodyHash: hashBody(primary.body),
+    });
+
+    await Promise.all(
+      baselineSuffixes.slice(1).map(async ([key, ext]) => {
+        const res = await sendHttpRequest(`${cleanBase}/__aegisprobe_notfound_${nonce}${ext}`, { timeoutMs }).catch(
+          () => null,
+        );
+        if (res) {
+          baselines.set(key, {
+            statusCode: res.statusCode,
+            body: res.body,
+            bodyHash: hashBody(res.body),
+          });
+        }
+      }),
+    );
   } catch {
     return {
       probedCount: 0,
@@ -222,15 +397,30 @@ export async function probeSensitivePaths(baseUrl, options = {}) {
   const exposedPaths = [];
   const findings = [];
   let cursor = 0;
+  let consecutiveRateLimits = 0;
+  let abortedForRateLimit = false;
 
   async function worker() {
-    while (cursor < SENSITIVE_PATH_CHECKS.length) {
+    while (cursor < SENSITIVE_PATH_CHECKS.length && !abortedForRateLimit) {
       const check = SENSITIVE_PATH_CHECKS[cursor++];
       const targetUrl = `${cleanBase}${check.path}`;
       try {
-        const res = await sendHttpRequest(targetUrl, { timeoutMs });
+        const res = await sendHttpRequest(targetUrl, { method: check.method || 'GET', timeoutMs });
+        if (res.statusCode === 429 || res.statusCode === 503) {
+          consecutiveRateLimits += 1;
+          if (consecutiveRateLimits >= 4) {
+            abortedForRateLimit = true;
+          }
+          continue;
+        }
+        consecutiveRateLimits = 0;
+
+        if (isSoft404Body(res.body) && check.method !== 'HEAD') continue;
         const bodyHash = hashBody(res.body);
-        if (isBaselineMatch(baseline, res, bodyHash)) continue;
+        const baseline = baselines.get(check.extGroup) || baselines.get('none');
+        if (isBaselineMatch(baseline, res, bodyHash) || isBaselineMatch(baselines.get('none'), res, bodyHash)) {
+          continue;
+        }
 
         if (check.validate(res.statusCode, res.headers, res.body)) {
           exposedPaths.push({
@@ -248,7 +438,10 @@ export async function probeSensitivePaths(baseUrl, options = {}) {
               title: check.title,
               severity: check.severity,
               description: `Sensitive resource responded at ${targetUrl} (HTTP ${res.statusCode}, ${res.body.length} bytes).`,
-              evidence: `URL: ${targetUrl} | Sample: ${redactSample(res.body)}`,
+              evidence:
+                check.method === 'HEAD'
+                  ? `HEAD ${targetUrl} -> HTTP ${res.statusCode} (${res.headers['content-type'] || 'binary'})`
+                  : `URL: ${targetUrl} | Sample: ${redactSample(res.body)}`,
               remediation: check.remediation,
               cwe: check.cwe,
               owasp: 'A05:2021 Security Misconfiguration',
@@ -256,8 +449,37 @@ export async function probeSensitivePaths(baseUrl, options = {}) {
             }),
           );
 
-          // Check exposed config/env files for embedded secrets
-          if (check.severity !== 'INFO') {
+          if (check.id === 'EXPOSED-PACKAGE-JSON') {
+            try {
+              const pkg = JSON.parse(res.body);
+              const depNames = [
+                ...Object.keys(pkg.dependencies || {}),
+                ...Object.keys(pkg.devDependencies || {}),
+              ];
+              const internalLooking = depNames.filter((n) =>
+                /(?:-(?:internal|private|corp|infra)|^@(?:internal|corp)\/)/i.test(n),
+              );
+              if (internalLooking.length > 0) {
+                findings.push(
+                  createFinding({
+                    id: 'EXPOSED-INTERNAL-DEP-NAMES',
+                    category: 'Supply Chain',
+                    title: 'Exposed package.json Reveals Internal-Style Dependency Names',
+                    severity: 'HIGH',
+                    description: `Publicly accessible package.json leaks internal dependency names (${internalLooking.slice(0, 6).join(', ')}), creating dependency confusion reconnaissance exposure.`,
+                    evidence: `Internal-style names: ${internalLooking.slice(0, 6).join(', ')}`,
+                    remediation: 'Remove package.json from web root and reserve/scope internal package names.',
+                    cwe: 'CWE-427',
+                    location: targetUrl,
+                  }),
+                );
+              }
+            } catch {
+              // ignore
+            }
+          }
+
+          if (check.severity !== 'INFO' && check.method !== 'HEAD') {
             const secretScan = scanText(res.body, { source: targetUrl });
             findings.push(...secretScan.findings);
           }
@@ -276,9 +498,10 @@ export async function probeSensitivePaths(baseUrl, options = {}) {
   let securityTxtPresent = false;
   try {
     const secTxtRes = await sendHttpRequest(`${cleanBase}/.well-known/security.txt`, { timeoutMs });
+    const baseNone = baselines.get('none');
     if (
       secTxtRes.statusCode === 200 &&
-      !isBaselineMatch(baseline, secTxtRes, hashBody(secTxtRes.body)) &&
+      !isBaselineMatch(baseNone, secTxtRes, hashBody(secTxtRes.body)) &&
       /Contact:/i.test(secTxtRes.body)
     ) {
       securityTxtPresent = true;

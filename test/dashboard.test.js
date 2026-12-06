@@ -39,7 +39,7 @@ test('Dashboard API supports health, practice lab lifecycle, scanning, exports, 
     assert.ok(scanReport.id);
     assert.ok(scanReport.findings.length >= 5);
 
-    // 4. Export SARIF and HTML
+    // 4. Export SARIF, HTML, and Markdown
     const sarifRes = await fetch(`${dashboard.url}/api/scans/${scanReport.id}/export?format=sarif`);
     assert.equal(sarifRes.status, 200);
     const sarif = await sarifRes.json();
@@ -47,6 +47,11 @@ test('Dashboard API supports health, practice lab lifecycle, scanning, exports, 
 
     const htmlExportRes = await fetch(`${dashboard.url}/api/scans/${scanReport.id}/export?format=html`);
     assert.equal(htmlExportRes.status, 200);
+
+    const mdExportRes = await fetch(`${dashboard.url}/api/scans/${scanReport.id}/export?format=markdown`);
+    assert.equal(mdExportRes.status, 200);
+    const mdText = await mdExportRes.text();
+    assert.ok(mdText.includes('# AegisProbe Security Assessment Report'));
 
     // 5. Secret audit via API
     const fakeKey = ['AIza', 'SyAegisDemoKeyKx9Qm2Pv7Lr4Nw8Ty3BcZ'].join('');
@@ -87,6 +92,17 @@ test('Dashboard API supports health, practice lab lifecycle, scanning, exports, 
     const logReport = await logRes.json();
     assert.ok(logReport.findings.some((f) => f.id === 'SIEM-SQLI-PROBE'));
 
+    // 6b. Code & CI SAST scan via API
+    await fs.writeFile(path.join(tmpRepoDir, 'vuln.js'), 'function f(req, res) { return eval(req.query.q); }\n', 'utf8');
+    const sastRes = await fetch(`${dashboard.url}/api/sast-scan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ directory: tmpRepoDir }),
+    });
+    assert.equal(sastRes.status, 201);
+    const sastReport = await sastRes.json();
+    assert.ok(sastReport.findings.some((f) => f.id === 'SAST-JS-CODE-EXEC'));
+
     const diffRes = await fetch(`${dashboard.url}/api/scans/${scanReport.id}/diff?baseline=${secReport.id}`);
     assert.equal(diffRes.status, 200);
     const diffJson = await diffRes.json();
@@ -95,7 +111,7 @@ test('Dashboard API supports health, practice lab lifecycle, scanning, exports, 
     // 7. List and delete scan
     const listRes = await fetch(`${dashboard.url}/api/scans`);
     const listJson = await listRes.json();
-    assert.equal(listJson.scans.length, 4);
+    assert.equal(listJson.scans.length, 5);
 
     const delRes = await fetch(`${dashboard.url}/api/scans/${scanReport.id}`, { method: 'DELETE' });
     assert.equal(delRes.status, 200);

@@ -101,10 +101,12 @@ export function formatTerminalReport(report, options = {}) {
   } else {
     for (const f of findings) {
       const badge = colorize(`[${f.severity}]`, severityColor(f.severity), useColor);
-      lines.push(`  ${badge} ${colorize(f.title, ANSI.bold, useColor)} (${f.category})`);
+      const cvssStr = f.cvss ? ` [CVSS ${f.cvss.score.toFixed(1)}]` : '';
+      lines.push(`  ${badge}${cvssStr} ${colorize(f.title, ANSI.bold, useColor)} (${f.category})`);
       if (f.location) lines.push(`      Location    : ${f.location}`);
       if (f.description) lines.push(`      Details     : ${f.description}`);
       if (f.evidence) lines.push(`      Evidence    : ${f.evidence}`);
+      if (f.poc?.curl) lines.push(`      Verify PoC  : ${f.poc.curl}`);
       if (f.remediation) lines.push(`      Remediation : ${f.remediation}`);
     }
   }

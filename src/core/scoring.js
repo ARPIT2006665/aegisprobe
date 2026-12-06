@@ -1,3 +1,6 @@
+import { resolveFindingCvss } from './cvss.js';
+import { enrichFindingReportFields } from './pocBuilder.js';
+
 export const SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'];
 
 export const SEVERITY_ORDER = {
@@ -25,7 +28,7 @@ const MAX_PENALTY_PER_SEVERITY = {
 };
 
 /**
- * Builds a normalized security finding object.
+ * Builds a normalized security finding object with CVSS v3.1 score, impact, and verification PoC metadata.
  * @param {object} input
  */
 export function createFinding({
@@ -39,30 +42,56 @@ export function createFinding({
   cwe = '',
   owasp = '',
   location = '',
+  cvss = undefined,
+  impact = '',
+  stepsToReproduce = undefined,
+  poc = undefined,
+  references = undefined,
 }) {
   const normalizedSeverity = SEVERITY_ORDER[severity] ? severity : 'INFO';
-  return {
+  const resolvedCvss = resolveFindingCvss({ id, severity: normalizedSeverity, cvss });
+  const enriched = enrichFindingReportFields({
     id,
     category,
     title,
     severity: normalizedSeverity,
     description,
     evidence,
+    location,
+    impact,
+    stepsToReproduce,
+    poc,
+  });
+
+  return {
+    id,
+    category,
+    title,
+    severity: normalizedSeverity,
+    cvss: resolvedCvss,
+    description,
+    evidence,
+    impact: enriched.impact,
+    stepsToReproduce: enriched.stepsToReproduce,
+    poc: enriched.poc,
     remediation,
     cwe,
     owasp,
     location,
+    references: Array.isArray(references) ? references : [],
   };
 }
 
 /**
- * Sorts findings by severity descending, then category and title.
+ * Sorts findings by severity descending, CVSS score descending, then category and title.
  * @param {Array<ReturnType<createFinding>>} findings
  */
 export function sortFindings(findings) {
   return [...findings].sort((a, b) => {
     const diff = (SEVERITY_ORDER[b.severity] || 0) - (SEVERITY_ORDER[a.severity] || 0);
     if (diff !== 0) return diff;
+    const cvssDiff = (b.cvss?.score ?? 0) - (a.cvss?.score ?? 0);
+    if (cvssDiff !== 0) return cvssDiff;
     const catDiff = String(a.category).localeCompare(String(b.category));
     if (catDiff !== 0) return catDiff;
     return String(a.title).localeCompare(String(b.title));

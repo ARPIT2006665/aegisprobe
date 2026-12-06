@@ -29,12 +29,14 @@ export function formatHtmlReport(report) {
     .map(
       (f) => `
       <tr>
-        <td><span class="badge" style="background:${BADGE_COLORS[f.severity] || '#64748b'}">${escapeHtml(f.severity)}</span></td>
+        <td><span class="badge" style="background:${BADGE_COLORS[f.severity] || '#64748b'}">${escapeHtml(f.severity)}</span>${f.cvss ? `<div class="meta">CVSS ${escapeHtml(f.cvss.score.toFixed(1))}</div>` : ''}</td>
         <td><strong>${escapeHtml(f.title)}</strong><div class="meta">${escapeHtml(f.category)}${f.cwe ? ` • ${escapeHtml(f.cwe)}` : ''}</div></td>
         <td><code>${escapeHtml(f.location || '-')}</code></td>
         <td>
           <div>${escapeHtml(f.description)}</div>
+          ${f.impact ? `<div class="evidence"><strong>Impact:</strong> ${escapeHtml(f.impact)}</div>` : ''}
           ${f.evidence ? `<div class="evidence"><strong>Evidence:</strong> <code>${escapeHtml(f.evidence)}</code></div>` : ''}
+          ${f.poc?.curl ? `<div class="evidence"><strong>Verify:</strong> <code>${escapeHtml(f.poc.curl)}</code></div>` : ''}
           ${f.remediation ? `<div class="remediation"><strong>Remediation:</strong> ${escapeHtml(f.remediation)}</div>` : ''}
         </td>
       </tr>`,

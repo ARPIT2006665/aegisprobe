@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AegisProbe v1.2 — Security Posture, SIEM &amp; Supply-Chain SOC Dashboard</title>
+  <title>AegisProbe v1.3 — Security Posture, SAST, SIEM &amp; Supply-Chain SOC Dashboard</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -53,6 +53,7 @@
             <button id="tabTargetBtn" class="tab active" type="button">Web &amp; Network</button>
             <button id="tabSecretBtn" class="tab" type="button">Repo Secrets</button>
             <button id="tabDepsBtn" class="tab" type="button">Supply-Chain Deps</button>
+            <button id="tabSastBtn" class="tab" type="button">Code &amp; CI SAST</button>
             <button id="tabLogsBtn" class="tab" type="button">Mini-SIEM Logs</button>
           </div>
 
@@ -117,6 +118,22 @@
             </div>
           </form>
 
+          <form id="sastScanForm" class="scan-form hidden">
+            <div class="input-row">
+              <div class="field grow">
+                <label for="sastDirInput">Source / Workflow Directory (JS, TS, Python, .github/workflows)</label>
+                <input id="sastDirInput" type="text" value="." placeholder="Path to repository (e.g. .)" required />
+              </div>
+              <div class="field submit-field">
+                <button id="runSastScanBtn" class="btn btn-primary" type="submit">Run SAST &amp; CI Audit</button>
+              </div>
+            </div>
+
+            <div class="options-row">
+              <label class="check"><input id="optSastIncludeTests" type="checkbox" /> Include test/ and *.test.* files</label>
+            </div>
+          </form>
+
           <form id="logScanForm" class="scan-form hidden">
             <div class="field">
               <div class="panel-header" style="margin-bottom: 4px;">
@@ -178,6 +195,7 @@
                   <button id="exportJsonBtn" class="btn btn-secondary btn-sm" type="button">Export JSON</button>
                   <button id="exportSarifBtn" class="btn btn-secondary btn-sm" type="button">Export SARIF (GitHub)</button>
                   <button id="exportHtmlBtn" class="btn btn-secondary btn-sm" type="button">Export HTML Report</button>
+                  <button id="exportMdBtn" class="btn btn-secondary btn-sm" type="button">Export Markdown</button>
                   <select id="compareSelect" class="compare-select" aria-label="Compare with baseline scan">
                     <option value="">Compare with baseline...</option>
                   </select>

@@ -36,3 +36,6 @@ jobs:
 
       - name: Dogfood AegisProbe secret scanner on repository
         run: node bin/aegis.js secrets . --no-save --fail-on high --no-color
+
+      - name: Dogfood AegisProbe SAST & CI workflow scanner on repository
+        run: node bin/aegis.js sast . --no-save --fail-on high --no-color

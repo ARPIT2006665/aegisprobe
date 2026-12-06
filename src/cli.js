@@ -8,20 +8,23 @@ import { getPreCommitHookStatus, installPreCommitHook, uninstallPreCommitHook } 
 import { scanDirectory, scanStagedDiff } from './scanners/secretScanner.js';
 import { auditDependencies } from './scanners/depAuditor.js';
 import { analyzeLogFile, analyzeLogText, SAMPLE_ATTACK_LOG } from './scanners/logAnalyzer.js';
+import { scanSastDirectory } from './scanners/sastScanner.js';
 import { formatJsonReport } from './reporters/jsonReporter.js';
 import { formatSarifReport } from './reporters/sarifReporter.js';
 import { formatHtmlReport } from './reporters/htmlReporter.js';
+import { formatMarkdownReport } from './reporters/markdownReporter.js';
 import { formatTerminalReport } from './reporters/terminalReporter.js';
 import { startVulnerableTarget } from './demo/vulnerableTarget.js';
 import { createDashboardServer } from './server/app.js';
 
 function printHelp() {
   console.log(`
-AegisProbe v1.2.0 — Security Posture Scanner, Secret Auditor, Mini-SIEM & SOC Dashboard
+AegisProbe v1.3.0 — Security Posture Scanner, SAST, Secret Auditor & SOC Dashboard
 
 Usage:
   aegis scan <url-or-host> [options]        Run Port, DNS, TLS, HTTP, Path & AppSec audit
   aegis secrets [dir] [options]             Scan local repo, staged diff, or git history for leaks
+  aegis sast [dir] [options]                Audit JS/TS/Python code & GitHub Actions workflows
   aegis deps [dir] [options]                Audit dependencies for supply-chain risks & CVEs
   aegis logs [file] [options]               Analyze web/SSH/JSON logs for attack signatures
   aegis hook <install|uninstall|status>     Manage Git pre-commit secret guard hook
@@ -36,7 +39,7 @@ Scan Options:
   --no-http            Skip HTTP headers/CORS/cookie inspection
   --no-paths           Skip sensitive endpoint probing
   --no-appsec          Skip Open Redirect, GraphQL & JWT probes
-  --format <fmt>       Output format: table | json | sarif | html (default: table)
+  --format <fmt>       Output format: table | json | sarif | html | md (default: table)
   --output <file>      Write report to file path
   --fail-on <sev>      Exit code 2 if findings >= severity (critical|high|medium|low)
   --no-save            Do not persist scan in .aegisprobe/scans/
@@ -52,6 +55,9 @@ Deps Options:
 
 Logs Options:
   --demo               Run Mini-SIEM analysis against built-in sample attack log
+
+SAST Options:
+  --include-tests      Include test directories and *.test.* / *.spec.* files
 
 Hook Options:
   --force              Overwrite existing non-AegisProbe pre-commit hook
@@ -108,6 +114,9 @@ function formatByKind(report, format, noColor) {
       return formatSarifReport(report);
     case 'html':
       return formatHtmlReport(report);
+    case 'md':
+    case 'markdown':
+      return formatMarkdownReport(report);
     case 'table':
     default:
       return formatTerminalReport(report, { noColor });
@@ -194,7 +203,7 @@ async function handleSecrets(positional, flags) {
     id: crypto.randomUUID(),
     type: 'secret-scan',
     tool: 'AegisProbe',
-    version: '1.2.0',
+    version: '1.3.0',
     startedAt,
     completedAt: new Date().toISOString(),
     durationMs: Date.now() - startMs,
@@ -224,7 +233,7 @@ async function handleDeps(positional, flags) {
     id: crypto.randomUUID(),
     type: 'dep-scan',
     tool: 'AegisProbe',
-    version: '1.2.0',
+    version: '1.3.0',
     startedAt,
     completedAt: new Date().toISOString(),
     durationMs: Date.now() - startMs,
@@ -263,7 +272,7 @@ async function handleLogs(positional, flags) {
     id: crypto.randomUUID(),
     type: 'log-scan',
     tool: 'AegisProbe',
-    version: '1.2.0',
+    version: '1.3.0',
     startedAt,
     completedAt: new Date().toISOString(),
     durationMs: Date.now() - startMs,
@@ -271,6 +280,34 @@ async function handleLogs(positional, flags) {
     linesAnalyzed: res.linesAnalyzed,
     uniqueIps: res.uniqueIps,
     topIps: res.topIps,
+    summary,
+    findings,
+  };
+
+  return emitAndFinalizeReport(report, flags);
+}
+
+async function handleSast(positional, flags) {
+  const dir = positional[0] || '.';
+  const startMs = Date.now();
+  const startedAt = new Date().toISOString();
+
+  const res = await scanSastDirectory(dir, {
+    includeTests: Boolean(flags['include-tests']),
+  });
+
+  const findings = sortFindings(res.findings);
+  const summary = calculateSecurityScore(findings);
+  const report = {
+    id: crypto.randomUUID(),
+    type: 'sast-scan',
+    tool: 'AegisProbe',
+    version: '1.3.0',
+    startedAt,
+    completedAt: new Date().toISOString(),
+    durationMs: Date.now() - startMs,
+    rootDir: res.rootDir,
+    filesScanned: res.filesScanned,
     summary,
     findings,
   };
@@ -365,6 +402,7 @@ export async function runCli(argv = process.argv.slice(2)) {
   const rest = positional.slice(1);
   if (command === 'scan') return handleScan(rest, flags);
   if (command === 'secrets') return handleSecrets(rest, flags);
+  if (command === 'sast') return handleSast(rest, flags);
   if (command === 'deps') return handleDeps(rest, flags);
   if (command === 'logs') return handleLogs(rest, flags);
   if (command === 'hook') return handleHook(rest, flags);

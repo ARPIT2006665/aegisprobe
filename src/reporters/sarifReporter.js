@@ -44,11 +44,12 @@ export function formatSarifReport(report) {
         fullDescription: { text: f.description || f.title },
         help: {
           text: f.remediation || 'Review and remediate the security finding.',
-          markdown: `**Category:** ${f.category}\n\n${f.description}\n\n**Remediation:** ${f.remediation || 'N/A'}${f.cwe ? `\n\n**CWE:** ${f.cwe}` : ''}`,
+          markdown: `**Category:** ${f.category}\n\n${f.description}${f.impact ? `\n\n**Impact:** ${f.impact}` : ''}\n\n**Remediation:** ${f.remediation || 'N/A'}${f.cwe ? `\n\n**CWE:** ${f.cwe}` : ''}${f.cvss ? `\n\n**CVSS v3.1:** ${f.cvss.score} (\`${f.cvss.vector}\`)` : ''}`,
         },
         properties: {
           tags: ['security', f.category, f.cwe].filter(Boolean),
-          'security-severity': mapSeverityToSecurityScore(f.severity),
+          'security-severity': String(f.cvss?.score ?? mapSeverityToSecurityScore(f.severity)),
+          cvssVector: f.cvss?.vector || undefined,
         },
       });
     }
@@ -78,6 +79,8 @@ export function formatSarifReport(report) {
         severity: f.severity,
         category: f.category,
         cwe: f.cwe || undefined,
+        cvssScore: f.cvss?.score ?? undefined,
+        cvssVector: f.cvss?.vector || undefined,
       },
     };
   });

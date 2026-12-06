@@ -53,3 +53,37 @@ test('compareScanReports computes scoreDelta, new, fixed, and unchanged findings
   assert.equal(diff.newFindings[0].id, 'A3');
   assert.equal(diff.fixedFindings[0].id, 'A2');
 });
+
+test('createFinding enriches CVSS v3.1 metadata and safe PoC fields while sortFindings tie-breaks by CVSS score', () => {
+  const cors = createFinding({
+    id: 'CORS-ARBITRARY-ORIGIN-CREDS',
+    category: 'Access Control',
+    title: 'CORS Reflection',
+    severity: 'CRITICAL',
+    description: 'Reflects origin with credentials.',
+    location: 'https://example.test/api',
+  });
+  assert.equal(cors.cvss.version, '3.1');
+  assert.ok(cors.cvss.score >= 9.0);
+  assert.ok(cors.impact.length > 0);
+  assert.ok(Array.isArray(cors.stepsToReproduce) && cors.stepsToReproduce.length >= 2);
+  assert.ok(cors.poc?.curl?.includes('Origin: https://evil.aegisprobe.invalid'));
+
+  const lowerCrit = createFinding({
+    id: 'CUSTOM-LOW-CRIT',
+    category: 'Custom',
+    title: 'Lower Crit',
+    severity: 'CRITICAL',
+    cvss: 'CVSS:3.1/AV:L/AC:H/PR:H/UI:R/S:U/C:H/I:H/A:H',
+    description: 'Local critical.',
+  });
+  const higherCrit = createFinding({
+    id: 'SAST-JS-CMD-INJECTION',
+    category: 'SAST',
+    title: 'Higher Crit',
+    severity: 'CRITICAL',
+    description: 'Remote critical.',
+  });
+  const sorted = sortFindings([lowerCrit, higherCrit]);
+  assert.equal(sorted[0].id, 'SAST-JS-CMD-INJECTION');
+});

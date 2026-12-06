@@ -14,10 +14,12 @@ const els = {
   tabTargetBtn: document.getElementById('tabTargetBtn'),
   tabSecretBtn: document.getElementById('tabSecretBtn'),
   tabDepsBtn: document.getElementById('tabDepsBtn'),
+  tabSastBtn: document.getElementById('tabSastBtn'),
   tabLogsBtn: document.getElementById('tabLogsBtn'),
   targetScanForm: document.getElementById('targetScanForm'),
   secretScanForm: document.getElementById('secretScanForm'),
   depScanForm: document.getElementById('depScanForm'),
+  sastScanForm: document.getElementById('sastScanForm'),
   logScanForm: document.getElementById('logScanForm'),
   targetInput: document.getElementById('targetInput'),
   portsInput: document.getElementById('portsInput'),
@@ -32,12 +34,15 @@ const els = {
   optGitHistory: document.getElementById('optGitHistory'),
   depDirInput: document.getElementById('depDirInput'),
   optDepOnline: document.getElementById('optDepOnline'),
+  sastDirInput: document.getElementById('sastDirInput'),
+  optSastIncludeTests: document.getElementById('optSastIncludeTests'),
   logTextInput: document.getElementById('logTextInput'),
   logFileInput: document.getElementById('logFileInput'),
   loadSampleLogBtn: document.getElementById('loadSampleLogBtn'),
   runTargetScanBtn: document.getElementById('runTargetScanBtn'),
   runSecretScanBtn: document.getElementById('runSecretScanBtn'),
   runDepScanBtn: document.getElementById('runDepScanBtn'),
+  runSastScanBtn: document.getElementById('runSastScanBtn'),
   runLogScanBtn: document.getElementById('runLogScanBtn'),
   progressBarWrap: document.getElementById('progressBarWrap'),
   progressMessage: document.getElementById('progressMessage'),
@@ -62,6 +67,7 @@ const els = {
   exportJsonBtn: document.getElementById('exportJsonBtn'),
   exportSarifBtn: document.getElementById('exportSarifBtn'),
   exportHtmlBtn: document.getElementById('exportHtmlBtn'),
+  exportMdBtn: document.getElementById('exportMdBtn'),
   viewFindingsBtn: document.getElementById('viewFindingsBtn'),
   viewPortsBtn: document.getElementById('viewPortsBtn'),
   viewTelemetryBtn: document.getElementById('viewTelemetryBtn'),
@@ -138,6 +144,7 @@ async function refreshLabStatus() {
 function getKindLabel(type) {
   if (type === 'secret-scan') return 'Secrets';
   if (type === 'dep-scan') return 'Deps';
+  if (type === 'sast-scan') return 'SAST / CI';
   if (type === 'log-scan') return 'SIEM Logs';
   return 'Target';
 }
@@ -288,6 +295,9 @@ function renderFindings() {
 
     const tags = el('div', 'finding-tags');
     tags.appendChild(el('span', `sev-badge sev-bg-${f.severity}`, f.severity));
+    if (f.cvss && typeof f.cvss.score === 'number') {
+      tags.appendChild(el('span', 'tag-chip', `CVSS ${f.cvss.score.toFixed(1)}`));
+    }
     tags.appendChild(el('span', 'tag-chip', f.category));
     if (f.cwe) tags.appendChild(el('span', 'tag-chip', f.cwe));
     top.appendChild(tags);
@@ -307,6 +317,20 @@ function renderFindings() {
       evLine.appendChild(el('strong', '', 'Evidence: '));
       evLine.appendChild(el('code', '', f.evidence));
       card.appendChild(evLine);
+    }
+
+    if (f.impact) {
+      const impLine = el('div', 'finding-detail');
+      impLine.appendChild(el('strong', '', 'Impact: '));
+      impLine.appendChild(document.createTextNode(f.impact));
+      card.appendChild(impLine);
+    }
+
+    if (f.poc?.curl) {
+      const pocLine = el('div', 'finding-detail');
+      pocLine.appendChild(el('strong', '', 'Verify PoC: '));
+      pocLine.appendChild(el('code', '', f.poc.curl));
+      card.appendChild(pocLine);
     }
 
     if (f.remediation) {
@@ -391,6 +415,16 @@ function renderTelemetry() {
     return;
   }
 
+  if (report.type === 'sast-scan') {
+    const card = el('div', 'tele-card');
+    card.appendChild(el('h4', '', 'SAST & CI/CD Audit Telemetry'));
+    addTelemetryRow(card, 'Root Directory', report.rootDir || '-');
+    addTelemetryRow(card, 'Source & Workflow Files', report.filesScanned || 0);
+    grid.appendChild(card);
+    els.telemetryView.appendChild(grid);
+    return;
+  }
+
   if (report.type === 'log-scan') {
     const card = el('div', 'tele-card');
     card.appendChild(el('h4', '', 'Log Source & IP Telemetry'));
@@ -423,6 +457,7 @@ function renderTelemetry() {
     addTelemetryRow(card, 'X-Frame-Options', httpMod.headers?.xFrameOptions || 'Missing');
     addTelemetryRow(card, 'CORS ACAO', httpMod.cors?.acao || 'None');
     addTelemetryRow(card, 'Allowed Methods', (httpMod.allowedMethods || []).join(', ') || '-');
+    addTelemetryRow(card, 'Source Maps Exposed', httpMod.sourceMapsExposed ?? 0);
     grid.appendChild(card);
   }
 
@@ -487,11 +522,13 @@ function switchLauncherTab(mode) {
   els.tabTargetBtn.classList.toggle('active', mode === 'target');
   els.tabSecretBtn.classList.toggle('active', mode === 'secrets');
   els.tabDepsBtn.classList.toggle('active', mode === 'deps');
+  els.tabSastBtn.classList.toggle('active', mode === 'sast');
   els.tabLogsBtn.classList.toggle('active', mode === 'logs');
 
   els.targetScanForm.classList.toggle('hidden', mode !== 'target');
   els.secretScanForm.classList.toggle('hidden', mode !== 'secrets');
   els.depScanForm.classList.toggle('hidden', mode !== 'deps');
+  els.sastScanForm.classList.toggle('hidden', mode !== 'sast');
   els.logScanForm.classList.toggle('hidden', mode !== 'logs');
 }
 
@@ -545,6 +582,7 @@ async function startTargetScan(targetOverride) {
 els.tabTargetBtn.addEventListener('click', () => switchLauncherTab('target'));
 els.tabSecretBtn.addEventListener('click', () => switchLauncherTab('secrets'));
 els.tabDepsBtn.addEventListener('click', () => switchLauncherTab('deps'));
+els.tabSastBtn.addEventListener('click', () => switchLauncherTab('sast'));
 els.tabLogsBtn.addEventListener('click', () => switchLauncherTab('logs'));
 
 els.targetScanForm.addEventListener('submit', (e) => {
@@ -599,6 +637,31 @@ els.depScanForm.addEventListener('submit', async (e) => {
     showError(err.message);
   } finally {
     els.runDepScanBtn.disabled = false;
+    setTimeout(() => setProgress(false), 600);
+  }
+});
+
+els.sastScanForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  showError('');
+  els.runSastScanBtn.disabled = true;
+  setProgress(true, 40, 'Scanning JS/TS/Python code and GitHub Actions workflows...');
+  try {
+    const report = await apiFetch('/api/sast-scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        directory: els.sastDirInput.value.trim() || '.',
+        includeTests: els.optSastIncludeTests.checked,
+      }),
+    });
+    setProgress(true, 100, 'SAST & CI audit complete.');
+    renderReport(report);
+    await refreshHistory();
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    els.runSastScanBtn.disabled = false;
     setTimeout(() => setProgress(false), 600);
   }
 });
@@ -710,6 +773,7 @@ function downloadExport(fmt) {
 els.exportJsonBtn.addEventListener('click', () => downloadExport('json'));
 els.exportSarifBtn.addEventListener('click', () => downloadExport('sarif'));
 els.exportHtmlBtn.addEventListener('click', () => downloadExport('html'));
+els.exportMdBtn.addEventListener('click', () => downloadExport('markdown'));
 
 Promise.all([refreshLabStatus(), refreshHistory()]).then(() => {
   if (state.history.length > 0) {

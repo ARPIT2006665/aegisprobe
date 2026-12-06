@@ -33,3 +33,35 @@ test('auditDns detects permissive SPF, weak DMARC, missing CAA, and dangling Saa
   assert.ok(ids.has('DNS-MISSING-CAA'));
   assert.ok(ids.has('DNS-DANGLING-CNAME'));
 });
+
+test('auditDns follows recursive CNAME chains and confirms HTTP subdomain takeover fingerprints', async () => {
+  const mockResolver = {
+    resolveTxt: async (name) => {
+      if (name === 'example.org') return [['v=spf1 -all']];
+      if (name === '_dmarc.example.org') return [['v=DMARC1; p=reject']];
+      return [];
+    },
+    resolveCaa: async () => [{ critical: 0, issue: 'letsencrypt.org' }],
+    resolveMx: async () => [],
+    resolveCname: async (name) => {
+      if (name === 'docs.example.org') return ['alias.example.org'];
+      if (name === 'alias.example.org') return ['stale-org.github.io'];
+      return [];
+    },
+    resolve4: async () => ['185.199.108.153'],
+  };
+
+  const res = await auditDns('docs.example.org', {
+    resolver: mockResolver,
+    httpFetcher: async () => ({
+      statusCode: 404,
+      body: "There isn't a GitHub Pages site here.",
+    }),
+  });
+
+  assert.deepEqual(res.cname, ['alias.example.org', 'stale-org.github.io']);
+  const takeover = res.findings.find((f) => f.id === 'DNS-SUBDOMAIN-TAKEOVER');
+  assert.ok(takeover);
+  assert.equal(takeover.severity, 'HIGH');
+  assert.ok(takeover.evidence.includes('GitHub Pages'));
+});

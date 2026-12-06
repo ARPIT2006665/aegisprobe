@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import { createFinding } from '../core/scoring.js';
@@ -12,6 +13,21 @@ const STACK_TRACE_PATTERNS = [
   /SQLSTATE\[\w+\]/,
   /org\.springframework\.|java\.lang\.\w+Exception/,
 ];
+
+const BROAD_CSP_CDN_HOSTS = [
+  'cdnjs.cloudflare.com',
+  'cdn.jsdelivr.net',
+  'unpkg.com',
+  'ajax.googleapis.com',
+  'apis.google.com',
+  'raw.githubusercontent.com',
+  '*.amazonaws.com',
+  '*.s3.amazonaws.com',
+  '*.herokuapp.com',
+  '*.firebaseapp.com',
+];
+
+const DOM_SINK_RE = /\b(?:document\.write(?:ln)?\s*\(|insertAdjacentHTML\s*\(|\beval\s*\(|new\s+Function\s*\()|\.(?:inner|outer)HTML\s*=|addEventListener\s*\(\s*['"]message['"]/i;
 
 /**
  * Sends a single HTTP/HTTPS request without throwing on non-2xx statuses.
@@ -31,7 +47,7 @@ export function sendHttpRequest(targetUrl, options = {}) {
       {
         method,
         headers: {
-          'User-Agent': 'AegisProbe-SecurityScanner/1.0',
+          'User-Agent': 'AegisProbe-SecurityScanner/1.3',
           Accept: '*/*',
           ...(options.headers || {}),
         },
@@ -74,9 +90,6 @@ export function sendHttpRequest(targetUrl, options = {}) {
   });
 }
 
-/**
- * Follows up to maxRedirects HTTP redirects and captures the full redirect chain.
- */
 async function fetchWithRedirects(startUrl, options = {}) {
   const maxRedirects = options.maxRedirects ?? 5;
   const chain = [];
@@ -125,7 +138,328 @@ function parseSetCookie(rawCookie) {
   };
 }
 
-function extractSameOriginScripts(html, baseUrl, limit = 5) {
+function parseCspDirectives(cspRaw) {
+  const directives = new Map();
+  for (const part of String(cspRaw || '').split(';')) {
+    const tokens = part.trim().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) continue;
+    const name = tokens[0].toLowerCase();
+    if (!directives.has(name)) directives.set(name, tokens.slice(1));
+  }
+  return directives;
+}
+
+function auditCspHeader(headers, finalUrl, findings) {
+  const csp = headers['content-security-policy'];
+  const cspReportOnly = headers['content-security-policy-report-only'];
+
+  if (!csp) {
+    findings.push(
+      createFinding({
+        id: 'HDR-MISSING-CSP',
+        category: 'HTTP & Headers',
+        title: cspReportOnly
+          ? 'CSP Set in Report-Only Mode Without Enforcing Policy'
+          : 'Missing Content-Security-Policy (CSP) Header',
+        severity: 'MEDIUM',
+        description: cspReportOnly
+          ? 'Only Content-Security-Policy-Report-Only is set; violations are logged without blocking script injection.'
+          : 'No Content-Security-Policy header found, increasing XSS and script injection blast radius.',
+        evidence: cspReportOnly ? `Report-Only: ${String(cspReportOnly).slice(0, 140)}` : 'content-security-policy header absent',
+        remediation: "Define an enforcing Content-Security-Policy (e.g., default-src 'self'; object-src 'none'; base-uri 'self').",
+        cwe: 'CWE-693',
+        owasp: 'A05:2021 Security Misconfiguration',
+        location: finalUrl,
+      }),
+    );
+    return null;
+  }
+
+  const cspStr = String(csp);
+  const dirs = parseCspDirectives(cspStr);
+  const effectiveScriptSrc = dirs.get('script-src') || dirs.get('script-src-elem') || dirs.get('default-src') || [];
+  const defaultSrc = dirs.get('default-src') || [];
+
+  const hasWildcardOrEval =
+    effectiveScriptSrc.includes('*') ||
+    effectiveScriptSrc.includes("'unsafe-eval'") ||
+    effectiveScriptSrc.some((t) => /^(?:data:|blob:|http:|https:)$/i.test(t)) ||
+    defaultSrc.includes('*');
+
+  if (hasWildcardOrEval) {
+    findings.push(
+      createFinding({
+        id: 'HDR-WEAK-CSP',
+        category: 'HTTP & Headers',
+        title: 'Permissive Content-Security-Policy Script Directives',
+        severity: 'MEDIUM',
+        description: 'CSP permits unsafe-eval, wildcard *, or broad scheme sources (data:/blob:/http:) in script-src/default-src.',
+        evidence: `Content-Security-Policy: ${cspStr.slice(0, 180)}`,
+        remediation: "Remove 'unsafe-eval', wildcard *, and data:/blob: script sources; use strict cryptographic nonces or hashes.",
+        cwe: 'CWE-693',
+        owasp: 'A05:2021 Security Misconfiguration',
+        location: finalUrl,
+      }),
+    );
+  } else if (
+    effectiveScriptSrc.includes("'unsafe-inline'") &&
+    !effectiveScriptSrc.some((t) => /^'(?:nonce-|sha(?:256|384|512)-)/i.test(t))
+  ) {
+    findings.push(
+      createFinding({
+        id: 'HDR-CSP-UNSAFE-INLINE',
+        category: 'HTTP & Headers',
+        title: "CSP Permits 'unsafe-inline' in Script Execution",
+        severity: 'LOW',
+        description: "Content-Security-Policy allows 'unsafe-inline' scripts without cryptographic nonces or hashes.",
+        evidence: `Content-Security-Policy: ${cspStr.slice(0, 180)}`,
+        remediation: "Replace 'unsafe-inline' with per-request cryptographic nonces or SRI hashes.",
+        cwe: 'CWE-693',
+        owasp: 'A05:2021 Security Misconfiguration',
+        location: finalUrl,
+      }),
+    );
+  }
+
+  if (!dirs.has('base-uri')) {
+    findings.push(
+      createFinding({
+        id: 'HDR-CSP-MISSING-BASE-URI',
+        category: 'HTTP & Headers',
+        title: 'CSP Missing base-uri Directive (<base> Tag Hijack Risk)',
+        severity: 'LOW',
+        description: 'base-uri does not inherit from default-src in CSP; missing base-uri allows <base href> injection to hijack relative script paths.',
+        evidence: `Content-Security-Policy lacks base-uri`,
+        remediation: "Add \"base-uri 'self'\" (or \"base-uri 'none'\") to Content-Security-Policy.",
+        cwe: 'CWE-693',
+        location: finalUrl,
+      }),
+    );
+  }
+
+  const broadCdns = effectiveScriptSrc.filter((src) =>
+    BROAD_CSP_CDN_HOSTS.some((cdn) => src.toLowerCase().includes(cdn.replace(/^\*\./, ''))),
+  );
+  if (broadCdns.length > 0) {
+    findings.push(
+      createFinding({
+        id: 'HDR-CSP-BROAD-CDN',
+        category: 'HTTP & Headers',
+        title: `CSP script-src Whitelists Broad CDN/Gadget Host (${broadCdns[0]})`,
+        severity: 'LOW',
+        description: `Allowlisting broad shared CDN origins (${broadCdns.join(', ')}) can permit JSONP/Angular CSP bypass gadgets.`,
+        evidence: `script-src hosts: ${broadCdns.join(', ')}`,
+        remediation: "Prefer 'strict-dynamic' with per-response nonces instead of broad CDN origin allowlists.",
+        cwe: 'CWE-693',
+        location: finalUrl,
+      }),
+    );
+  }
+
+  return dirs;
+}
+
+async function probeCorsMatrix(finalUrl, finalParsed, timeoutMs, findings) {
+  const probeOrigin = 'https://evil.aegisprobe.invalid';
+  let corsStatus = null;
+
+  try {
+    const corsRes = await sendHttpRequest(finalUrl, {
+      method: 'GET',
+      headers: { Origin: probeOrigin },
+      timeoutMs,
+    });
+    const acao = corsRes.headers['access-control-allow-origin'];
+    const acac = String(corsRes.headers['access-control-allow-credentials'] || '').toLowerCase() === 'true';
+    const vary = String(corsRes.headers.vary || '').toLowerCase();
+    corsStatus = { acao: acao || null, allowCredentials: acac };
+
+    if (acao === probeOrigin && acac) {
+      findings.push(
+        createFinding({
+          id: 'CORS-ARBITRARY-ORIGIN-CREDS',
+          category: 'Access Control',
+          title: 'Critical CORS Arbitrary Origin Reflection With Credentials',
+          severity: 'CRITICAL',
+          description: 'Server reflects arbitrary Origin headers alongside Access-Control-Allow-Credentials: true, allowing cross-origin data theft.',
+          evidence: `Request Origin: ${probeOrigin} -> ACAO: ${acao}, ACAC: true`,
+          remediation: 'Validate Origin against a strict static allowlist; never reflect untrusted origins with credentials.',
+          cwe: 'CWE-942',
+          owasp: 'A01:2021 Broken Access Control',
+          location: finalUrl,
+        }),
+      );
+    } else if (acao === probeOrigin) {
+      findings.push(
+        createFinding({
+          id: 'CORS-ARBITRARY-ORIGIN',
+          category: 'Access Control',
+          title: 'Permissive CORS Arbitrary Origin Reflection',
+          severity: 'HIGH',
+          description: 'Server dynamically reflects arbitrary Origin headers in Access-Control-Allow-Origin.',
+          evidence: `Request Origin: ${probeOrigin} -> ACAO: ${acao}`,
+          remediation: 'Restrict Access-Control-Allow-Origin to explicitly trusted origins.',
+          cwe: 'CWE-942',
+          owasp: 'A01:2021 Broken Access Control',
+          location: finalUrl,
+        }),
+      );
+    } else if (acao === '*' && acac) {
+      findings.push(
+        createFinding({
+          id: 'CORS-WILDCARD-CREDS',
+          category: 'Access Control',
+          title: 'Unsafe CORS Wildcard Combined With Credentials',
+          severity: 'HIGH',
+          description: 'Server returns Access-Control-Allow-Origin: * with Access-Control-Allow-Credentials: true.',
+          evidence: 'ACAO: * | ACAC: true',
+          remediation: 'Never pair wildcard origins with Allow-Credentials: true.',
+          cwe: 'CWE-942',
+          owasp: 'A01:2021 Broken Access Control',
+          location: finalUrl,
+        }),
+      );
+    }
+
+    if (acao && acao !== '*' && !vary.includes('origin')) {
+      findings.push(
+        createFinding({
+          id: 'HDR-CORS-MISSING-VARY',
+          category: 'Access Control',
+          title: 'Dynamic CORS Header Without "Vary: Origin"',
+          severity: 'LOW',
+          description: 'Server sets a specific Access-Control-Allow-Origin without Vary: Origin, risking shared cache CORS poisoning.',
+          evidence: `ACAO: ${acao} | Vary: ${corsRes.headers.vary || '(missing)'}`,
+          remediation: 'Add "Vary: Origin" whenever Access-Control-Allow-Origin is dynamically determined.',
+          cwe: 'CWE-444',
+          location: finalUrl,
+        }),
+      );
+    }
+
+    // Check Origin: null (sandboxed iframe srcdoc bypass)
+    const nullRes = await sendHttpRequest(finalUrl, {
+      method: 'GET',
+      headers: { Origin: 'null' },
+      timeoutMs,
+    });
+    if (nullRes.headers['access-control-allow-origin'] === 'null') {
+      const nullAcac = String(nullRes.headers['access-control-allow-credentials'] || '').toLowerCase() === 'true';
+      findings.push(
+        createFinding({
+          id: nullAcac ? 'CORS-NULL-ORIGIN-CREDS' : 'CORS-NULL-ORIGIN',
+          category: 'Access Control',
+          title: `Permissive CORS "null" Origin Allowed${nullAcac ? ' With Credentials' : ''}`,
+          severity: nullAcac ? 'HIGH' : 'MEDIUM',
+          description: 'Server trusts Origin: null, which attackers can trigger from sandboxed <iframe srcdoc> contexts.',
+          evidence: `Origin: null -> ACAO: null, ACAC: ${nullAcac}`,
+          remediation: 'Reject "null" origins in CORS allowlists.',
+          cwe: 'CWE-942',
+          owasp: 'A01:2021 Broken Access Control',
+          location: finalUrl,
+        }),
+      );
+    }
+
+    // Check regex suffix/prefix bypasses only if arbitrary reflection was NOT already triggered
+    if (acao !== probeOrigin && finalParsed.hostname) {
+      const bypassOrigins = [
+        `https://${finalParsed.hostname}.aegisprobe.invalid`,
+        `https://aegisprobe.${finalParsed.hostname}`,
+      ];
+      for (const candidate of bypassOrigins) {
+        const bRes = await sendHttpRequest(finalUrl, {
+          method: 'GET',
+          headers: { Origin: candidate },
+          timeoutMs,
+        });
+        if (bRes.headers['access-control-allow-origin'] === candidate) {
+          findings.push(
+            createFinding({
+              id: 'CORS-REGEX-BYPASS',
+              category: 'Access Control',
+              title: 'Weak CORS Origin Regex / Subdomain Trust Bypass',
+              severity: 'HIGH',
+              description: `Server trusted lookalike origin "${candidate}" due to loose regex anchoring or wildcard subdomain trust.`,
+              evidence: `Origin: ${candidate} -> ACAO: ${candidate}`,
+              remediation: 'Match Origin against exact URL.origin equality in a static allowlist.',
+              cwe: 'CWE-942',
+              location: finalUrl,
+            }),
+          );
+          break;
+        }
+      }
+    }
+  } catch {
+    // non-fatal probe error
+  }
+
+  return corsStatus;
+}
+
+async function probeHostAndCacheHeaders(finalUrl, headers, timeoutMs, findings) {
+  const cacheControl = String(headers['cache-control'] || '').toLowerCase();
+  if ((cacheControl.includes('public') || cacheControl.includes('s-maxage')) && headers['set-cookie']) {
+    findings.push(
+      createFinding({
+        id: 'CACHE-PUBLIC-WITH-SET-COOKIE',
+        category: 'Cache & Transport Security',
+        title: 'Cacheable Public Response Combined With Set-Cookie',
+        severity: 'MEDIUM',
+        description: 'Response includes both Cache-Control public/s-maxage and Set-Cookie, risking shared cache session leakage.',
+        evidence: `Cache-Control: ${headers['cache-control']} | Set-Cookie present`,
+        remediation: 'Set "Cache-Control: private, no-store" on responses that emit Set-Cookie or authenticated data.',
+        cwe: 'CWE-524',
+        location: finalUrl,
+      }),
+    );
+  }
+
+  // Safe cache-busted Host / Override header reflection probe
+  const nonce = crypto.randomBytes(4).toString('hex');
+  const sep = finalUrl.includes('?') ? '&' : '?';
+  const cbUrl = `${finalUrl}${sep}_aegis_cb=${nonce}`;
+  const canaryHost = 'canary.aegisprobe.invalid';
+
+  const headerProbes = [
+    { name: 'X-Forwarded-Host', value: canaryHost, kind: 'host' },
+    { name: 'X-Host', value: canaryHost, kind: 'host' },
+    { name: 'Forwarded', value: `host=${canaryHost}`, kind: 'host' },
+  ];
+
+  for (const probe of headerProbes) {
+    try {
+      const res = await sendHttpRequest(cbUrl, {
+        method: 'GET',
+        headers: { [probe.name]: probe.value },
+        timeoutMs,
+      });
+      const locHeader = String(res.headers.location || '');
+      const vary = String(res.headers.vary || '').toLowerCase();
+      if (locHeader.includes(canaryHost) || res.body.includes(canaryHost)) {
+        findings.push(
+          createFinding({
+            id: vary.includes(probe.name.toLowerCase()) ? 'APPSEC-HOST-HEADER-REFLECTION' : 'CACHE-UNKEYED-HEADER-REFLECTION',
+            category: 'Access Control',
+            title: `Override Header "${probe.name}" Reflected in Response`,
+            severity: 'MEDIUM',
+            description: `Unkeyed header "${probe.name}: ${probe.value}" reflected in ${locHeader.includes(canaryHost) ? 'Location redirect' : 'response body'}, enabling host-header or cache poisoning.`,
+            evidence: `${probe.name}: ${probe.value} -> reflected at ${cbUrl}`,
+            remediation: `Ignore untrusted "${probe.name}" headers at the edge/application or validate Host against a strict allowlist.`,
+            cwe: 'CWE-644',
+            location: finalUrl,
+          }),
+        );
+        break;
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+}
+
+function extractSameOriginScripts(html, baseUrl, limit = 8) {
   const urls = [];
   const base = new URL(baseUrl);
   const regex = /<script\b[^>]*\bsrc\s*=\s*['"]([^'"]+)['"]/gi;
@@ -143,8 +477,23 @@ function extractSameOriginScripts(html, baseUrl, limit = 5) {
   return urls;
 }
 
+function extractSsrHydrationBlobs(html) {
+  const blobs = [];
+  const nextDataRe = /<script[^>]*id=['"]__NEXT_DATA__['"][^>]*>([\s\S]*?)<\/script>/gi;
+  let m;
+  while ((m = nextDataRe.exec(html)) !== null) {
+    blobs.push({ name: '__NEXT_DATA__', content: m[1] });
+  }
+  const winStateRe = /window\.__?(?:INITIAL_STATE|APOLLO_STATE|NUXT|PRELOADED_STATE)__?\s*=\s*(\{[\s\S]{10,8000}?\})/gi;
+  while ((m = winStateRe.exec(html)) !== null) {
+    blobs.push({ name: 'SSR Window State', content: m[1] });
+  }
+  return blobs;
+}
+
 /**
- * Audits HTTP/HTTPS headers, redirect security, cookies, CORS reflection, methods, and client body leaks.
+ * Audits HTTP/HTTPS headers, CSP directives, redirect security, cookies, CORS matrix,
+ * cache/host headers, HTTP methods, SSR state, JS bundles, and exposed source maps.
  * @param {{ baseUrl: string, protocol: string, isLocalhost: boolean }} target
  * @param {{ timeoutMs?: number }} [options]
  */
@@ -253,56 +602,7 @@ export async function auditHttp(target, options = {}) {
     }
   }
 
-  const csp = headers['content-security-policy'];
-  if (!csp) {
-    findings.push(
-      createFinding({
-        id: 'HDR-MISSING-CSP',
-        category: 'HTTP & Headers',
-        title: 'Missing Content-Security-Policy (CSP) Header',
-        severity: 'MEDIUM',
-        description: 'No Content-Security-Policy header found, increasing XSS and script injection blast radius.',
-        evidence: 'content-security-policy header absent',
-        remediation: "Define a strict Content-Security-Policy (e.g., default-src 'self'; object-src 'none').",
-        cwe: 'CWE-693',
-        owasp: 'A05:2021 Security Misconfiguration',
-        location: finalUrl,
-      }),
-    );
-  } else {
-    const cspStr = String(csp);
-    if (cspStr.includes("'unsafe-eval'") || /default-src[^;]*\*/.test(cspStr)) {
-      findings.push(
-        createFinding({
-          id: 'HDR-WEAK-CSP',
-          category: 'HTTP & Headers',
-          title: 'Permissive Content-Security-Policy Directives',
-          severity: 'MEDIUM',
-          description: 'CSP allows unsafe-eval or wildcard default-src *, weakening XSS mitigation.',
-          evidence: `Content-Security-Policy: ${cspStr.slice(0, 180)}`,
-          remediation: "Remove 'unsafe-eval' and wildcard origins from CSP; use nonces or hashes.",
-          cwe: 'CWE-693',
-          owasp: 'A05:2021 Security Misconfiguration',
-          location: finalUrl,
-        }),
-      );
-    } else if (cspStr.includes("'unsafe-inline'") && !/nonce-|sha256-/.test(cspStr)) {
-      findings.push(
-        createFinding({
-          id: 'HDR-CSP-UNSAFE-INLINE',
-          category: 'HTTP & Headers',
-          title: "CSP Permits 'unsafe-inline'",
-          severity: 'LOW',
-          description: "Content-Security-Policy permits 'unsafe-inline' without cryptographic nonces or hashes.",
-          evidence: `Content-Security-Policy: ${cspStr.slice(0, 180)}`,
-          remediation: "Replace 'unsafe-inline' with per-request cryptographic nonces.",
-          cwe: 'CWE-693',
-          owasp: 'A05:2021 Security Misconfiguration',
-          location: finalUrl,
-        }),
-      );
-    }
-  }
+  const cspDirs = auditCspHeader(headers, finalUrl, findings);
 
   const xcto = headers['x-content-type-options'];
   if (!xcto || String(xcto).toLowerCase() !== 'nosniff') {
@@ -323,7 +623,7 @@ export async function auditHttp(target, options = {}) {
   }
 
   const xfo = headers['x-frame-options'];
-  const hasFrameAncestors = csp && /frame-ancestors\s+/i.test(String(csp));
+  const hasFrameAncestors = Boolean(cspDirs?.has('frame-ancestors'));
   if (!xfo && !hasFrameAncestors) {
     findings.push(
       createFinding({
@@ -468,70 +768,13 @@ export async function auditHttp(target, options = {}) {
     }
   }
 
-  // 5. Active CORS Reflection Probe
-  const probeOrigin = 'https://evil.aegisprobe.invalid';
-  let corsStatus = null;
-  try {
-    const corsRes = await sendHttpRequest(finalUrl, {
-      method: 'GET',
-      headers: { Origin: probeOrigin },
-      timeoutMs,
-    });
-    const acao = corsRes.headers['access-control-allow-origin'];
-    const acac = String(corsRes.headers['access-control-allow-credentials'] || '').toLowerCase() === 'true';
-    corsStatus = { acao: acao || null, allowCredentials: acac };
+  // 5. Active CORS Matrix Probe
+  const corsStatus = await probeCorsMatrix(finalUrl, finalParsed, timeoutMs, findings);
 
-    if (acao === probeOrigin && acac) {
-      findings.push(
-        createFinding({
-          id: 'CORS-ARBITRARY-ORIGIN-CREDS',
-          category: 'Access Control',
-          title: 'Critical CORS Arbitrary Origin Reflection With Credentials',
-          severity: 'CRITICAL',
-          description: 'Server reflects arbitrary Origin headers alongside Access-Control-Allow-Credentials: true, allowing cross-origin data theft.',
-          evidence: `Request Origin: ${probeOrigin} -> ACAO: ${acao}, ACAC: true`,
-          remediation: 'Validate Origin against a strict static allowlist; never reflect untrusted origins with credentials.',
-          cwe: 'CWE-942',
-          owasp: 'A01:2021 Broken Access Control',
-          location: finalUrl,
-        }),
-      );
-    } else if (acao === probeOrigin) {
-      findings.push(
-        createFinding({
-          id: 'CORS-ARBITRARY-ORIGIN',
-          category: 'Access Control',
-          title: 'Permissive CORS Arbitrary Origin Reflection',
-          severity: 'HIGH',
-          description: 'Server dynamically reflects arbitrary Origin headers in Access-Control-Allow-Origin.',
-          evidence: `Request Origin: ${probeOrigin} -> ACAO: ${acao}`,
-          remediation: 'Restrict Access-Control-Allow-Origin to explicitly trusted origins.',
-          cwe: 'CWE-942',
-          owasp: 'A01:2021 Broken Access Control',
-          location: finalUrl,
-        }),
-      );
-    } else if (acao === '*' && acac) {
-      findings.push(
-        createFinding({
-          id: 'CORS-WILDCARD-CREDS',
-          category: 'Access Control',
-          title: 'Unsafe CORS Wildcard Combined With Credentials',
-          severity: 'HIGH',
-          description: 'Server returns Access-Control-Allow-Origin: * with Access-Control-Allow-Credentials: true.',
-          evidence: 'ACAO: * | ACAC: true',
-          remediation: 'Never pair wildcard origins with Allow-Credentials: true.',
-          cwe: 'CWE-942',
-          owasp: 'A01:2021 Broken Access Control',
-          location: finalUrl,
-        }),
-      );
-    }
-  } catch {
-    // non-fatal probe error
-  }
+  // 6. Cache & Host Override Header Probe
+  await probeHostAndCacheHeaders(finalUrl, headers, timeoutMs, findings);
 
-  // 6. OPTIONS HTTP Methods Probe
+  // 7. OPTIONS HTTP Methods Probe
   let allowedMethods = [];
   try {
     const optRes = await sendHttpRequest(finalUrl, { method: 'OPTIONS', timeoutMs });
@@ -541,14 +784,14 @@ export async function auditHttp(target, options = {}) {
       .map((m) => m.trim().toUpperCase())
       .filter(Boolean);
 
-    if (allowedMethods.includes('TRACE')) {
+    if (allowedMethods.includes('TRACE') || allowedMethods.includes('TRACK')) {
       findings.push(
         createFinding({
           id: 'HTTP-TRACE-ENABLED',
           category: 'HTTP & Headers',
-          title: 'HTTP TRACE Method Enabled',
+          title: 'HTTP TRACE/TRACK Method Enabled',
           severity: 'MEDIUM',
-          description: 'Server advertises HTTP TRACE support, which can assist Cross-Site Tracing (XST) attacks.',
+          description: 'Server advertises HTTP TRACE/TRACK support, which can assist Cross-Site Tracing (XST) attacks.',
           evidence: `Allow: ${allowHeader}`,
           remediation: 'Disable HTTP TRACE/TRACK methods in web server configuration.',
           cwe: 'CWE-693',
@@ -557,11 +800,28 @@ export async function auditHttp(target, options = {}) {
         }),
       );
     }
+
+    const riskyMethods = allowedMethods.filter((m) => ['PUT', 'DELETE', 'CONNECT', 'PROPFIND'].includes(m));
+    if (riskyMethods.length > 0) {
+      findings.push(
+        createFinding({
+          id: 'HTTP-RISKY-METHODS-ADVERTISED',
+          category: 'HTTP & Headers',
+          title: `Potentially Risky HTTP Methods Advertised (${riskyMethods.join(', ')})`,
+          severity: 'LOW',
+          description: `OPTIONS response advertises mutating/WebDAV methods: ${riskyMethods.join(', ')}.`,
+          evidence: `Allow: ${allowHeader}`,
+          remediation: 'Restrict allowed HTTP methods to only those required by the endpoint.',
+          cwe: 'CWE-749',
+          location: finalUrl,
+        }),
+      );
+    }
   } catch {
     // non-fatal probe error
   }
 
-  // 7. Response body stack trace & secret scanning + linked same-origin scripts
+  // 8. Stack trace, SSR hydration blobs, linked scripts, and exposed source maps
   for (const pat of STACK_TRACE_PATTERNS) {
     if (pat.test(finalResponse.body)) {
       findings.push(
@@ -585,13 +845,68 @@ export async function auditHttp(target, options = {}) {
   const bodySecrets = scanText(finalResponse.body, { source: finalUrl });
   findings.push(...bodySecrets.findings);
 
-  const scriptUrls = extractSameOriginScripts(finalResponse.body, finalUrl, 5);
+  for (const blob of extractSsrHydrationBlobs(finalResponse.body)) {
+    const ssrSecrets = scanText(blob.content, { source: `${finalUrl} (${blob.name})` });
+    findings.push(...ssrSecrets.findings);
+  }
+
+  const scriptUrls = extractSameOriginScripts(finalResponse.body, finalUrl, 8);
+  let sourceMapsExposed = 0;
+
   for (const scriptUrl of scriptUrls) {
     try {
       const scriptRes = await sendHttpRequest(scriptUrl, { timeoutMs });
       if (scriptRes.statusCode >= 200 && scriptRes.statusCode < 400 && scriptRes.body) {
         const scriptSecrets = scanText(scriptRes.body, { source: scriptUrl });
         findings.push(...scriptSecrets.findings);
+
+        if (DOM_SINK_RE.test(scriptRes.body)) {
+          findings.push(
+            createFinding({
+              id: 'HTTP-CLIENT-DOM-SINK',
+              category: 'Client-Side Security',
+              title: 'Potentially Unsafe DOM Sink or postMessage Listener in Script',
+              severity: 'INFO',
+              description: `Client script ${scriptUrl} contains DOM injection sinks or message event listeners that require careful origin/sanitization validation.`,
+              evidence: `Script: ${scriptUrl}`,
+              remediation: 'Validate event.origin strictly in postMessage listeners and avoid raw innerHTML/document.write.',
+              cwe: 'CWE-79',
+              location: scriptUrl,
+            }),
+          );
+        }
+
+        // Check source map reference or header
+        const smHeader = scriptRes.headers.sourcemap || scriptRes.headers['x-sourcemap'];
+        const smComment = scriptRes.body.match(/\/\/[#@]\s*sourceMappingURL\s*=\s*(\S+)/);
+        const smRef = smHeader || smComment?.[1];
+        if (smRef && !String(smRef).startsWith('data:')) {
+          const mapUrl = new URL(String(smRef), scriptUrl).toString();
+          const mapRes = await sendHttpRequest(mapUrl, { timeoutMs }).catch(() => null);
+          if (
+            mapRes &&
+            mapRes.statusCode === 200 &&
+            mapRes.body.includes('"mappings"') &&
+            mapRes.body.includes('"sources"')
+          ) {
+            sourceMapsExposed += 1;
+            findings.push(
+              createFinding({
+                id: 'EXPOSED-SOURCEMAP',
+                category: 'Exposed Assets',
+                title: 'JavaScript Source Map Exposed in Production',
+                severity: 'MEDIUM',
+                description: `Unauthenticated source map at ${mapUrl} reveals original client-side source code and internal comments.`,
+                evidence: `GET ${mapUrl} -> HTTP 200 (valid source map JSON)`,
+                remediation: 'Generate hidden source maps for error tracking tools only; do not serve .js.map files publicly.',
+                cwe: 'CWE-200',
+                location: mapUrl,
+              }),
+            );
+            const mapSecrets = scanText(mapRes.body.slice(0, 65536), { source: mapUrl });
+            findings.push(...mapSecrets.findings);
+          }
+        }
       }
     } catch {
       // ignore script fetch failure
@@ -607,7 +922,7 @@ export async function auditHttp(target, options = {}) {
       server: serverBanner || null,
       poweredBy: poweredBy || null,
       strictTransportSecurity: hsts || null,
-      contentSecurityPolicy: csp || null,
+      contentSecurityPolicy: headers['content-security-policy'] || null,
       xContentTypeOptions: xcto || null,
       xFrameOptions: xfo || null,
       referrerPolicy: headers['referrer-policy'] || null,
@@ -616,6 +931,7 @@ export async function auditHttp(target, options = {}) {
     cors: corsStatus,
     allowedMethods,
     scriptsScanned: scriptUrls.length,
+    sourceMapsExposed,
     rawCookies,
     bodyPreview: finalResponse.body.slice(0, 65536),
     findings,
