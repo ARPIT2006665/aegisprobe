@@ -53,6 +53,24 @@ test('Dashboard API supports health, practice lab lifecycle, scanning, exports, 
     const mdText = await mdExportRes.text();
     assert.ok(mdText.includes('# AegisProbe Security Assessment Report'));
 
+    const h1ExportRes = await fetch(`${dashboard.url}/api/scans/${scanReport.id}/export?format=h1`);
+    assert.equal(h1ExportRes.status, 200);
+    const h1Text = await h1ExportRes.text();
+    assert.ok(h1Text.includes('# HackerOne Submission Draft'));
+
+    // 4b. Out-of-scope target scan blocked by Scope Policy
+    const oosRes = await fetch(`${dashboard.url}/api/scan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        target: 'http://unauthorized.outside-scope.test',
+        scope: '*.authorized.test',
+      }),
+    });
+    assert.equal(oosRes.status, 400);
+    const oosJson = await oosRes.json();
+    assert.match(oosJson.error, /Scope Policy Blocked Scan/);
+
     // 5. Secret audit via API
     const fakeKey = ['AIza', 'SyAegisDemoKeyKx9Qm2Pv7Lr4Nw8Ty3BcZ'].join('');
     await fs.writeFile(path.join(tmpRepoDir, 'sample.env'), `GOOGLE_KEY=${fakeKey}\n`, 'utf8');

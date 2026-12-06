@@ -35,6 +35,7 @@ const els = {
   optRace: document.getElementById('optRace'),
   authHeaderInput: document.getElementById('authHeaderInput'),
   altAuthHeaderInput: document.getElementById('altAuthHeaderInput'),
+  scopeInput: document.getElementById('scopeInput'),
   secretDirInput: document.getElementById('secretDirInput'),
   maxCommitsInput: document.getElementById('maxCommitsInput'),
   optGitHistory: document.getElementById('optGitHistory'),
@@ -74,7 +75,9 @@ const els = {
   exportSarifBtn: document.getElementById('exportSarifBtn'),
   exportHtmlBtn: document.getElementById('exportHtmlBtn'),
   exportMdBtn: document.getElementById('exportMdBtn'),
+  exportBountyBtn: document.getElementById('exportBountyBtn'),
   exportSbomBtn: document.getElementById('exportSbomBtn'),
+  bountyOnlyCheck: document.getElementById('bountyOnlyCheck'),
   viewFindingsBtn: document.getElementById('viewFindingsBtn'),
   viewPortsBtn: document.getElementById('viewPortsBtn'),
   viewTelemetryBtn: document.getElementById('viewTelemetryBtn'),
@@ -261,7 +264,9 @@ function renderReport(report) {
   } else if (report.type === 'log-scan') {
     modeStr = `Mini-SIEM Log Analysis • ${report.linesAnalyzed || 0} lines • ${report.uniqueIps || 0} unique IPs`;
   }
-  els.reportMetaLine.textContent = `${modeStr} • Completed ${new Date(report.completedAt || report.startedAt).toLocaleString()}`;
+  const bs = summary.bountySummary;
+  const bountyInfo = bs ? ` • Bounty Leads: ${bs.payoutLeads} (${bs.chainable} chainable)` : '';
+  els.reportMetaLine.textContent = `${modeStr}${bountyInfo} • Completed ${new Date(report.completedAt || report.startedAt).toLocaleString()}`;
   if (els.exportSbomBtn) {
     els.exportSbomBtn.classList.toggle('hidden', report.type !== 'dep-scan');
   }
@@ -284,9 +289,11 @@ function renderFindings() {
   clearNode(els.findingsView);
 
   const sevFilter = els.severityFilter.value;
+  const bountyOnly = Boolean(els.bountyOnlyCheck?.checked);
   const query = els.findingSearchInput.value.trim().toLowerCase();
 
   const filtered = (report.findings || []).filter((f) => {
+    if (bountyOnly && f.bounty?.signal === 'NOISE_OOS') return false;
     if (sevFilter !== 'ALL' && f.severity !== sevFilter) return false;
     if (query) {
       const hay = `${f.title} ${f.category} ${f.description} ${f.evidence} ${f.location}`.toLowerCase();
@@ -309,6 +316,16 @@ function renderFindings() {
     tags.appendChild(el('span', `sev-badge sev-bg-${f.severity}`, f.severity));
     if (f.cvss && typeof f.cvss.score === 'number') {
       tags.appendChild(el('span', 'tag-chip', `CVSS ${f.cvss.score.toFixed(1)}`));
+    }
+    if (f.bounty?.signal) {
+      const bLabel =
+        f.bounty.signal === 'PAYOUT_CANDIDATE'
+          ? 'BOUNTY LEAD'
+          : f.bounty.signal === 'CHAIN_FOR_IMPACT'
+            ? 'CHAINABLE'
+            : 'OOS NOISE';
+      const bCls = f.bounty.signal === 'PAYOUT_CANDIDATE' ? 'sev-badge sev-bg-HIGH' : 'tag-chip';
+      tags.appendChild(el('span', bCls, bLabel));
     }
     tags.appendChild(el('span', 'tag-chip', f.category));
     if (f.cwe) tags.appendChild(el('span', 'tag-chip', f.cwe));
@@ -357,6 +374,13 @@ function renderFindings() {
       patchLine.appendChild(el('strong', '', 'Suggested Patch: '));
       patchLine.appendChild(el('code', '', f.fixSnippet));
       card.appendChild(patchLine);
+    }
+
+    if (f.bounty && f.bounty.signal !== 'NOISE_OOS') {
+      const vrtLine = el('div', 'finding-detail');
+      vrtLine.appendChild(el('strong', '', `Bugcrowd VRT (${f.bounty.dupeRisk} Dupe Risk): `));
+      vrtLine.appendChild(document.createTextNode(`${f.bounty.vrt} — Tip: ${f.bounty.hint}`));
+      card.appendChild(vrtLine);
     }
 
     els.findingsView.appendChild(card);
@@ -609,6 +633,7 @@ async function startTargetScan(targetOverride) {
         enableRace: Boolean(els.optRace?.checked),
         authHeader: els.authHeaderInput?.value.trim() || undefined,
         altAuthHeader: els.altAuthHeaderInput?.value.trim() || undefined,
+        scope: els.scopeInput?.value.trim() || undefined,
       }),
     });
     const reportId = await pollJob(job.jobId);
@@ -798,6 +823,9 @@ els.viewPortsBtn.addEventListener('click', () => switchSubtab('ports'));
 els.viewTelemetryBtn.addEventListener('click', () => switchSubtab('telemetry'));
 els.findingSearchInput.addEventListener('input', renderFindings);
 els.severityFilter.addEventListener('change', renderFindings);
+if (els.bountyOnlyCheck) {
+  els.bountyOnlyCheck.addEventListener('change', renderFindings);
+}
 
 document.querySelectorAll('.kpi-card').forEach((card) => {
   card.addEventListener('click', () => {
@@ -817,6 +845,9 @@ els.exportJsonBtn.addEventListener('click', () => downloadExport('json'));
 els.exportSarifBtn.addEventListener('click', () => downloadExport('sarif'));
 els.exportHtmlBtn.addEventListener('click', () => downloadExport('html'));
 els.exportMdBtn.addEventListener('click', () => downloadExport('markdown'));
+if (els.exportBountyBtn) {
+  els.exportBountyBtn.addEventListener('click', () => downloadExport('h1'));
+}
 if (els.exportSbomBtn) {
   els.exportSbomBtn.addEventListener('click', () => downloadExport('sbom'));
 }

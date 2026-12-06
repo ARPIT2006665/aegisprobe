@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { startVulnerableTarget } from '../src/demo/vulnerableTarget.js';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -98,4 +99,43 @@ test('CLI logs --demo and deps run cleanly without errors', async () => {
   } finally {
     await fs.rm(tmpSast, { recursive: true, force: true });
   }
+});
+
+test('CLI bounty command filters OOS noise into H1 draft and enforces --scope rules', async () => {
+  const demo = await startVulnerableTarget({ port: 0, host: '127.0.0.1' });
+  try {
+    const { stdout } = await execFileAsync(process.execPath, [
+      BIN_PATH,
+      'bounty',
+      demo.url,
+      '--ports',
+      String(demo.port),
+      '--scope',
+      '127.0.0.1',
+      '--no-save',
+    ]);
+    assert.ok(stdout.includes('# HackerOne Submission Draft'));
+    assert.ok(stdout.includes('Bounty Verification Tip'));
+    assert.equal(stdout.includes('HDR-MISSING-CSP'), false);
+  } finally {
+    await demo.close();
+  }
+
+  let blockedErr = '';
+  let blockedCode = 0;
+  try {
+    await execFileAsync(process.execPath, [
+      BIN_PATH,
+      'scan',
+      'http://unauthorized.outside.test',
+      '--scope',
+      '*.authorized.test',
+      '--no-save',
+    ]);
+  } catch (err) {
+    blockedCode = err.code || 1;
+    blockedErr = String(err.stderr || err.message || '');
+  }
+  assert.notEqual(blockedCode, 0);
+  assert.match(blockedErr, /Scope Policy Blocked Scan/);
 });

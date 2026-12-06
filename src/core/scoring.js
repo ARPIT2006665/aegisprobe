@@ -1,5 +1,6 @@
 import { resolveFindingCvss } from './cvss.js';
 import { enrichFindingReportFields } from './pocBuilder.js';
+import { classifyFindingBounty, summarizeBountyPotential } from './bountyClassifier.js';
 
 export const SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'];
 
@@ -77,6 +78,7 @@ export function createFinding({
     stepsToReproduce: enriched.stepsToReproduce,
     poc: enriched.poc,
     fixSnippet: enriched.fixSnippet,
+    bounty: classifyFindingBounty({ id, category, severity: normalizedSeverity }),
     remediation,
     cwe,
     owasp,
@@ -146,6 +148,7 @@ export function calculateSecurityScore(findings) {
     riskLevel,
     totalFindings: findings.length,
     counts,
+    bountySummary: summarizeBountyPotential(findings),
   };
 }
 

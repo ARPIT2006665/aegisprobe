@@ -91,7 +91,7 @@ export function createDashboardServer(options = {}) {
         sendJson(res, 200, {
           ok: true,
           tool: 'AegisProbe',
-          version: '1.2.0',
+          version: '3.1.0',
           demoTarget: demoHandle
             ? { running: true, url: demoHandle.url, port: demoHandle.port }
             : { running: false, url: null, port: null },
@@ -188,12 +188,22 @@ export function createDashboardServer(options = {}) {
           res.end(formatHtmlReport(report));
           return;
         }
+        if (fmt === 'h1' || fmt === 'hackerone' || fmt === 'bugcrowd' || fmt === 'intigriti') {
+          const platform = fmt === 'hackerone' ? 'h1' : fmt;
+          res.writeHead(200, {
+            'Content-Type': 'text/markdown; charset=utf-8',
+            'Content-Disposition': `attachment; filename="aegisprobe-${platform}-${report.id.slice(0, 8)}.md"`,
+          });
+          res.end(formatMarkdownReport(report, { platform, bountyOnly: true }));
+          return;
+        }
         if (fmt === 'md' || fmt === 'markdown') {
+          const bountyOnly = reqUrl.searchParams.get('bountyOnly') === 'true';
           res.writeHead(200, {
             'Content-Type': 'text/markdown; charset=utf-8',
             'Content-Disposition': `attachment; filename="aegisprobe-${report.id.slice(0, 8)}.md"`,
           });
-          res.end(formatMarkdownReport(report));
+          res.end(formatMarkdownReport(report, { bountyOnly }));
           return;
         }
         if (fmt === 'sbom' || fmt === 'cyclonedx') {
@@ -244,6 +254,7 @@ export function createDashboardServer(options = {}) {
         }
         const report = await runTargetScan(body.target, {
           ports: body.ports,
+          scope: body.scope,
           enablePorts: body.enablePorts !== false,
           enableDns: body.enableDns !== false,
           enableTls: body.enableTls,
@@ -289,6 +300,7 @@ export function createDashboardServer(options = {}) {
 
         runTargetScan(body.target, {
           ports: body.ports,
+          scope: body.scope,
           enablePorts: body.enablePorts !== false,
           enableDns: body.enableDns !== false,
           enableTls: body.enableTls,
@@ -351,7 +363,7 @@ export function createDashboardServer(options = {}) {
           id: crypto.randomUUID(),
           type: 'secret-scan',
           tool: 'AegisProbe',
-          version: '3.0.0',
+          version: '3.1.0',
           startedAt,
           completedAt: new Date().toISOString(),
           durationMs: Date.now() - startMs,
@@ -383,7 +395,7 @@ export function createDashboardServer(options = {}) {
           id: crypto.randomUUID(),
           type: 'dep-scan',
           tool: 'AegisProbe',
-          version: '3.0.0',
+          version: '3.1.0',
           startedAt,
           completedAt: new Date().toISOString(),
           durationMs: Date.now() - startMs,
@@ -428,7 +440,7 @@ export function createDashboardServer(options = {}) {
           id: crypto.randomUUID(),
           type: 'log-scan',
           tool: 'AegisProbe',
-          version: '3.0.0',
+          version: '3.1.0',
           startedAt,
           completedAt: new Date().toISOString(),
           durationMs: Date.now() - startMs,
@@ -460,7 +472,7 @@ export function createDashboardServer(options = {}) {
           id: crypto.randomUUID(),
           type: 'sast-scan',
           tool: 'AegisProbe',
-          version: '3.0.0',
+          version: '3.1.0',
           startedAt,
           completedAt: new Date().toISOString(),
           durationMs: Date.now() - startMs,

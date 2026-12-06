@@ -1,7 +1,7 @@
 {
   "name": "aegisprobe",
-  "version": "3.0.0",
-  "description": "Zero-dependency cybersecurity posture scanner, secret & dependency auditor, Mini-SIEM log analyzer, and interactive SOC web dashboard.",
+  "version": "3.1.0",
+  "description": "Zero-dependency cybersecurity posture scanner, bug bounty triage & scope guard, repository secret & supply-chain auditor, Mini-SIEM log analyzer, and interactive SOC web dashboard.",
   "type": "module",
   "main": "./src/index.js",
   "bin": {
@@ -10,6 +10,7 @@
   "scripts": {
     "start": "node bin/aegis.js dashboard",
     "scan": "node bin/aegis.js scan",
+    "bounty": "node bin/aegis.js bounty",
     "monitor": "node bin/aegis.js monitor",
     "secrets": "node bin/aegis.js secrets",
     "sast": "node bin/aegis.js sast",
@@ -27,6 +28,7 @@
     "tls-audit",
     "port-scanner",
     "sarif",
+    "bug-bounty",
     "soc-dashboard"
   ],
   "author": "Arpit",

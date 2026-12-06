@@ -69,6 +69,18 @@ test('createFinding enriches CVSS v3.1 metadata and safe PoC fields while sortFi
   assert.ok(cors.fixSnippet.includes('cors('));
   assert.ok(Array.isArray(cors.stepsToReproduce) && cors.stepsToReproduce.length >= 2);
   assert.ok(cors.poc?.curl?.includes('Origin: https://evil.aegisprobe.invalid'));
+  assert.equal(cors.bounty.signal, 'PAYOUT_CANDIDATE');
+  assert.ok(cors.bounty.vrt.includes('Cross-Origin Resource Sharing'));
+
+  const noise = createFinding({
+    id: 'HDR-MISSING-HSTS',
+    category: 'HTTP',
+    title: 'Missing HSTS',
+    severity: 'LOW',
+    description: 'Missing HSTS.',
+  });
+  const scored = calculateSecurityScore([cors, noise]);
+  assert.deepEqual(scored.bountySummary, { payoutLeads: 1, chainable: 0, noiseOos: 1 });
 
   const lowerCrit = createFinding({
     id: 'CUSTOM-LOW-CRIT',

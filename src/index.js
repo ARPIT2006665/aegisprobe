@@ -16,6 +16,8 @@ export {
 export { enrichFindingReportFields, shellQuote } from './core/pocBuilder.js';
 export { fetchCisaKevCatalog, fetchEpssScores, fetchCtSubdomains } from './core/threatIntel.js';
 export { buildWebhookPayload, sendWebhookAlert } from './core/webhookNotifier.js';
+export { parseScopeSpec, evaluateTargetScope } from './core/scopeManager.js';
+export { classifyFindingBounty, summarizeBountyPotential } from './core/bountyClassifier.js';
 export { runTargetScan } from './core/orchestrator.js';
 export { ScanStorage } from './core/storage.js';
 export { installPreCommitHook, uninstallPreCommitHook, getPreCommitHookStatus } from './core/gitHook.js';

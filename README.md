@@ -38,6 +38,9 @@ AegisProbe performs real active network, DNS, TLS, HTTP, and AppSec probing alon
   - `aegis hook install` installs a fast `.git/hooks/pre-commit` guard that blocks commits containing `HIGH`/`CRITICAL` secrets.
 - **Supply-Chain & Dependency Auditor** (`src/scanners/depAuditor.js`)
   - Audits `package.json`, `package-lock.json`, `.npmrc`, and `requirements.txt` for **Dependency Confusion** (`99.x` placeholders, `--extra-index-url`, `.npmrc` unbound scopes, mixed lockfile registries, optional npm public 404 verification with `--online`), Levenshtein typosquatting, lifecycle install hooks, and chunked **OSV.dev + CISA KEV + EPSS** lookups (`CVSS_V3`).
+- **Bug Bounty Triage, Scope Guard & VRT Classification** (`src/core/scopeManager.js`, `src/core/bountyClassifier.js`)
+  - Parses HackerOne/Bugcrowd allow/deny scope rules (`*.example.com`, `!staging.example.com`) and blocks out-of-scope targets before network probes run while keeping the local `127.0.0.1` Practice Lab accessible.
+  - Classifies findings with **Bugcrowd VRT** mappings and duplicate-risk hints into `PAYOUT_CANDIDATE`, `CHAIN_FOR_IMPACT`, and `NOISE_OOS` (filtering common OOS missing-header/SPF/banner noise), with one-click **HackerOne / Bugcrowd** submission drafts (`aegis bounty` & `--format h1|bugcrowd`).
 - **CVSS v3.1 Scoring, PoC cURL Builder & Markdown Bug Bounty Reports** (`src/core/cvss.js`, `src/core/pocBuilder.js`, `src/reporters/markdownReporter.js`)
   - Automatic FIRST.org **CVSS v3.1** base vector/score calculation, safe non-destructive `curl` verification commands, numbered reproduction steps, and executive **JSON / SARIF v2.1.0 / HTML / Markdown** exports.
 - **Interactive SOC Web Dashboard + Baseline Diff + Practice Lab** (`src/server/app.js`)
@@ -66,9 +69,9 @@ flowchart LR
     ORCH --> PATHS["Sensitive Path Prober"]
     ORCH --> APPSEC["Redirect / GraphQL / JWT / CSRF / Race"]
     ORCH --> RULES["Custom Rule Engine & IDOR Diff"]
-    ORCH --> SCORE["Scoring, CVSS v3.1 & PoC Engine"]
+    ORCH --> SCORE["Scoring, CVSS v3.1, VRT & PoC Engine"]
     DEP --> INTEL["CISA KEV & FIRST EPSS Feeds"]
-    SCORE --> REP["Terminal / JSON / SARIF / HTML / MD"]
+    SCORE --> REP["Terminal / JSON / SARIF / HTML / H1 MD"]
     SCORE --> STORE["Local Store (.aegisprobe/)"]
     LAB["Practice Lab (127.0.0.1:4100)"] -. safe testing .-> ORCH
 ```
@@ -101,6 +104,9 @@ node bin/aegis.js demo --self-test
 
 # Full target posture scan (Ports, DNS, TLS, HTTP, Paths, AppSec)
 node bin/aegis.js scan http://127.0.0.1:4100 --ports 80,443,4100
+
+# Bug Bounty triage mode: enforce program scope, hide OOS noise, draft H1 report
+node bin/aegis.js bounty http://127.0.0.1:4100 --scope "127.0.0.1" --format h1 --output reports/h1-draft.md
 
 # Audit secrets (directory, git commit history, or staged diff)
 node bin/aegis.js secrets . --git-history --max-commits 20 --fail-on high
@@ -152,6 +158,8 @@ npm test
 │   ├── index.js                 # Public library exports
 │   ├── cli.js                   # Command router & flag parser
 │   ├── core/
+│   │   ├── scopeManager.js      # Authorized Bug Bounty In-Scope / !OOS rule validator
+│   │   ├── bountyClassifier.js  # Bugcrowd VRT & dupe-risk triage classifier (Lead vs Noise)
 │   │   ├── cvss.js              # Official CVSS v3.1 vector & base score calculator
 │   │   ├── pocBuilder.js        # Safe cURL verifier, steps & auto-patch builder
 │   │   ├── threatIntel.js       # CISA KEV, FIRST EPSS & crt.sh Threat Intel feeds

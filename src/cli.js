@@ -21,10 +21,11 @@ import { createDashboardServer } from './server/app.js';
 
 function printHelp() {
   console.log(`
-AegisProbe v3.0.0 — Crawler, Multi-Lang Taint SAST/IaC, Threat Intel, SBOM & SOC Dashboard
+AegisProbe v3.1.0 — Bug Bounty Triage, Scope Guard, Taint SAST, Threat Intel & SOC Dashboard
 
 Usage:
   aegis scan <url-or-host> [options]        Run Port, DNS, TLS, HTTP, Path, AppSec, Crawl & Rules
+  aegis bounty <url-or-host> [options]      Scope-enforced scan filtering OOS noise for H1/Bugcrowd
   aegis monitor <url-or-host> [options]     Run scheduled continuous scans with baseline diff alerts
   aegis secrets [dir] [options]             Scan local repo, staged diff, or git history for leaks
   aegis sast [dir] [options]                Audit Taint-Flow Code (JS/Py/Go/Java/PHP/Sol/CS/Rb), IaC & CI
@@ -46,12 +47,14 @@ Scan Options:
   --no-crawl           Skip auto web crawling & OpenAPI endpoint discovery
   --no-rules           Skip declarative custom rules & ACL override probes
   --ct                 Query crt.sh Certificate Transparency logs for passive subdomains
+  --scope <spec>       Authorized bug bounty scope (e.g. "*.example.com,!oob.example.com")
+  --bounty-only        Filter out low-value Informational/OOS noise in triage output
   --race               Run safe concurrent race-condition probe on coupon/redeem endpoints
   --auth-header <h>    Optional primary auth header (e.g. "Authorization: Bearer ...")
   --alt-auth-header    Optional secondary auth header for differential BOLA checks
   --rules <dir>        Directory containing custom JSON/YAML detection templates
   --webhook <url>      Send alert payload to Discord/Slack/JSON webhook on findings
-  --format <fmt>       Output format: table | json | sarif | html | md | sbom (default: table)
+  --format <fmt>       Output format: table | json | sarif | html | md | h1 | bugcrowd | sbom (default: table)
   --output <file>      Write report to file path
   --fail-on <sev>      Exit code 2 if findings >= severity (critical|high|medium|low)
   --no-save            Do not persist scan in .aegisprobe/scans/
@@ -118,7 +121,7 @@ function parseArgs(argv) {
   return { positional, flags };
 }
 
-function formatByKind(report, format, noColor) {
+function formatByKind(report, format, options = {}) {
   switch (String(format || 'table').toLowerCase()) {
     case 'json':
       return formatJsonReport(report);
@@ -126,14 +129,21 @@ function formatByKind(report, format, noColor) {
       return formatSarifReport(report);
     case 'html':
       return formatHtmlReport(report);
+    case 'h1':
+    case 'hackerone':
+      return formatMarkdownReport(report, { platform: 'h1', bountyOnly: true });
+    case 'bugcrowd':
+      return formatMarkdownReport(report, { platform: 'bugcrowd', bountyOnly: true });
+    case 'intigriti':
+      return formatMarkdownReport(report, { platform: 'intigriti', bountyOnly: true });
     case 'md':
     case 'markdown':
-      return formatMarkdownReport(report);
+      return formatMarkdownReport(report, { bountyOnly: Boolean(options.bountyOnly) });
     case 'sbom':
       return formatSbomReport(report);
     case 'table':
     default:
-      return formatTerminalReport(report, { noColor });
+      return formatTerminalReport(report, { noColor: Boolean(options.noColor) });
   }
 }
 
@@ -153,7 +163,16 @@ async function emitAndFinalizeReport(report, flags) {
   }
 
   const format = String(flags.format || 'table').toLowerCase();
-  const rendered = formatByKind(report, format, flags.color === false);
+  const isBountyPlatform = ['h1', 'hackerone', 'bugcrowd', 'intigriti', 'md', 'markdown'].includes(format);
+  const bountyOnly = Boolean(flags['bounty-only']);
+  const renderReport =
+    bountyOnly && !isBountyPlatform
+      ? { ...report, findings: (report.findings || []).filter((f) => f.bounty?.signal !== 'NOISE_OOS') }
+      : report;
+  const rendered = formatByKind(renderReport, format, {
+    noColor: flags.color === false,
+    bountyOnly,
+  });
   if (flags.output) {
     const outPath = path.resolve(String(flags.output));
     await fs.mkdir(path.dirname(outPath), { recursive: true });
@@ -180,6 +199,7 @@ async function handleScan(positional, flags) {
 
   const report = await runTargetScan(target, {
     ports: flags.ports === false ? false : flags.ports,
+    scope: typeof flags.scope === 'string' ? flags.scope : undefined,
     enablePorts: flags.ports !== false,
     enableDns: flags.dns !== false,
     enableTls: flags.tls !== false ? undefined : false,
@@ -209,6 +229,18 @@ async function handleScan(positional, flags) {
   return emitAndFinalizeReport(report, flags);
 }
 
+async function handleBounty(positional, flags) {
+  const target = positional[0];
+  if (!target) {
+    throw new Error('Missing target. Example: aegis bounty http://127.0.0.1:4100 --scope 127.0.0.1');
+  }
+  return handleScan(positional, {
+    ...flags,
+    'bounty-only': flags['bounty-only'] !== false,
+    format: flags.format || 'h1',
+  });
+}
+
 async function handleSecrets(positional, flags) {
   const dir = positional[0] || '.';
   const startMs = Date.now();
@@ -228,7 +260,7 @@ async function handleSecrets(positional, flags) {
     id: crypto.randomUUID(),
     type: 'secret-scan',
     tool: 'AegisProbe',
-    version: '3.0.0',
+    version: '3.1.0',
     startedAt,
     completedAt: new Date().toISOString(),
     durationMs: Date.now() - startMs,
@@ -258,7 +290,7 @@ async function handleDeps(positional, flags) {
     id: crypto.randomUUID(),
     type: 'dep-scan',
     tool: 'AegisProbe',
-    version: '3.0.0',
+    version: '3.1.0',
     startedAt,
     completedAt: new Date().toISOString(),
     durationMs: Date.now() - startMs,
@@ -299,7 +331,7 @@ async function handleLogs(positional, flags) {
     id: crypto.randomUUID(),
     type: 'log-scan',
     tool: 'AegisProbe',
-    version: '3.0.0',
+    version: '3.1.0',
     startedAt,
     completedAt: new Date().toISOString(),
     durationMs: Date.now() - startMs,
@@ -329,7 +361,7 @@ async function handleSast(positional, flags) {
     id: crypto.randomUUID(),
     type: 'sast-scan',
     tool: 'AegisProbe',
-    version: '3.0.0',
+    version: '3.1.0',
     startedAt,
     completedAt: new Date().toISOString(),
     durationMs: Date.now() - startMs,
@@ -355,6 +387,7 @@ async function handleMonitor(positional, flags) {
   for (let run = 1; run <= maxRuns; run++) {
     const report = await runTargetScan(target, {
       ports: flags.ports === false ? false : flags.ports,
+      scope: typeof flags.scope === 'string' ? flags.scope : undefined,
       enableCt: Boolean(flags.ct),
       enableRace: Boolean(flags.race),
     });
@@ -460,6 +493,7 @@ export async function runCli(argv = process.argv.slice(2)) {
 
   const rest = positional.slice(1);
   if (command === 'scan') return handleScan(rest, flags);
+  if (command === 'bounty') return handleBounty(rest, flags);
   if (command === 'monitor') return handleMonitor(rest, flags);
   if (command === 'secrets') return handleSecrets(rest, flags);
   if (command === 'sast') return handleSast(rest, flags);

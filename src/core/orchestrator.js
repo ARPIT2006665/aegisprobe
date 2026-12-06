@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { parsePortSpec, parseTarget } from './targetParser.js';
 import { calculateSecurityScore, sortFindings } from './scoring.js';
+import { evaluateTargetScope } from './scopeManager.js';
 import { scanPorts } from '../scanners/portScanner.js';
 import { auditTls } from '../scanners/tlsAuditor.js';
 import { auditHttp } from '../scanners/httpAuditor.js';
@@ -44,6 +45,11 @@ export async function runTargetScan(rawTarget, options = {}) {
   const target = parseTarget(rawTarget);
   const timeoutMs = options.timeoutMs || 4000;
   const onProgress = typeof options.onProgress === 'function' ? options.onProgress : () => {};
+
+  const scopeCheck = options.scope ? evaluateTargetScope(target.hostname, options.scope) : { allowed: true, reason: 'Unrestricted local/explicit target' };
+  if (!scopeCheck.allowed) {
+    throw new Error(`Scope Policy Blocked Scan: ${scopeCheck.reason}`);
+  }
 
   const enablePorts = options.enablePorts !== false && options.ports !== false;
   const enableHttp = options.enableHttp !== false;
@@ -206,11 +212,12 @@ export async function runTargetScan(rawTarget, options = {}) {
     id: crypto.randomUUID(),
     type: 'target-scan',
     tool: 'AegisProbe',
-    version: '3.0.0',
+    version: '3.1.0',
     startedAt,
     completedAt: new Date().toISOString(),
     durationMs,
     target,
+    scope: scopeCheck,
     summary,
     modules: {
       ports: portScan

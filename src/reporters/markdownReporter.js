@@ -19,19 +19,35 @@ function fencedBlock(content, lang = 'text') {
  * with CVSS v3.1 vectors, reproduction steps, cURL verification PoCs, and remediation guidance.
  * @param {object} report
  */
-export function formatMarkdownReport(report) {
+export function formatMarkdownReport(report, options = {}) {
   const summary = report.summary || { score: 0, grade: 'N/A', riskLevel: 'UNKNOWN', counts: {} };
   const targetLabel = report.target?.baseUrl || report.rootDir || 'Target';
-  const findings = report.findings || [];
+  const rawFindings = report.findings || [];
+  const platform = options.platform ? String(options.platform).toLowerCase() : null;
+  const bountyOnly = Boolean(options.bountyOnly || platform === 'h1' || platform === 'bugcrowd' || platform === 'intigriti');
+
+  const findings = bountyOnly
+    ? rawFindings.filter((f) => f.bounty?.signal !== 'NOISE_OOS')
+    : rawFindings;
+  const testedDate = String(report.completedAt || report.startedAt || new Date().toISOString()).slice(0, 10);
   const lines = [];
 
-  lines.push(`# AegisProbe Security Assessment Report`);
+  lines.push(
+    platform === 'h1'
+      ? `# HackerOne Submission Draft — AegisProbe Security Report`
+      : platform === 'bugcrowd'
+        ? `# Bugcrowd VRT Submission Draft — AegisProbe Security Report`
+        : `# AegisProbe Security Assessment Report`,
+  );
   lines.push('');
   lines.push(`- **Target:** \`${safeInline(targetLabel)}\``);
+  lines.push(`- **Tested On:** ${testedDate}`);
   lines.push(`- **Report ID:** \`${safeInline(report.id || 'N/A')}\``);
-  lines.push(`- **Completed:** ${safeInline(report.completedAt || report.startedAt || 'N/A')}`);
   lines.push(`- **Duration:** ${report.durationMs || 0}ms`);
   lines.push(`- **Security Posture:** **${summary.score}/100 (Grade ${summary.grade})** — **${summary.riskLevel} RISK**`);
+  if (bountyOnly) {
+    lines.push(`- **Triage Filter:** Showing **${findings.length}** actionable Bounty/Chainable lead(s) (filtered out ${rawFindings.length - findings.length} OOS/Informative item(s)).`);
+  }
   lines.push('');
   lines.push('## Severity Summary');
   lines.push('');
@@ -66,6 +82,9 @@ export function formatMarkdownReport(report) {
       if (f.cvss) {
         lines.push(`- **CVSS v3.1:** **${f.cvss.score.toFixed(1)}** (\`${f.cvss.vector}\`)`);
       }
+      if (f.bounty) {
+        lines.push(`- **Bounty Triage:** \`${f.bounty.signal}\` | **Bugcrowd VRT:** ${safeInline(f.bounty.vrt)} | **Dupe Risk:** ${f.bounty.dupeRisk}`);
+      }
       if (f.cwe || f.owasp) {
         lines.push(`- **Classification:** ${[f.cwe, f.owasp].filter(Boolean).join(' • ')}`);
       }
@@ -99,7 +118,11 @@ export function formatMarkdownReport(report) {
 
       if (f.impact) {
         lines.push('#### Impact');
-        lines.push(f.impact);
+        lines.push(`**${f.impact}**`);
+        lines.push('');
+      }
+      if (f.bounty?.hint) {
+        lines.push(`> **Bounty Verification Tip:** ${f.bounty.hint}`);
         lines.push('');
       }
 

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AegisProbe v3.0 — Crawler, Taint SAST/IaC, Threat Intel, SBOM &amp; SOC Dashboard</title>
+  <title>AegisProbe v3.1 — Bug Bounty Triage, Scope Guard, Crawler, SAST &amp; SOC Dashboard</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -92,6 +92,12 @@
               <div class="field grow">
                 <label for="altAuthHeaderInput">Secondary Auth Header (Optional User-B)</label>
                 <input id="altAuthHeaderInput" type="text" placeholder="Authorization: Bearer userB-token (optional)" />
+              </div>
+            </div>
+            <div class="input-row" style="margin-top: 8px;">
+              <div class="field grow">
+                <label for="scopeInput">Authorized Program Scope (Optional Guard, e.g. *.example.com, !admin.example.com)</label>
+                <input id="scopeInput" type="text" placeholder="Optional: *.target.com, !staging.target.com" />
               </div>
             </div>
           </form>
@@ -210,6 +216,7 @@
                   <button id="exportSarifBtn" class="btn btn-secondary btn-sm" type="button">Export SARIF (GitHub)</button>
                   <button id="exportHtmlBtn" class="btn btn-secondary btn-sm" type="button">Export HTML Report</button>
                   <button id="exportMdBtn" class="btn btn-secondary btn-sm" type="button">Export Markdown</button>
+                  <button id="exportBountyBtn" class="btn btn-secondary btn-sm" type="button">Export H1 / Bugcrowd</button>
                   <button id="exportSbomBtn" class="btn btn-secondary btn-sm hidden" type="button">Export SBOM (CycloneDX)</button>
                   <select id="compareSelect" class="compare-select" aria-label="Compare with baseline scan">
                     <option value="">Compare with baseline...</option>
@@ -252,6 +259,7 @@
                 <button id="viewTelemetryBtn" class="subtab" type="button">Posture &amp; Telemetry</button>
               </div>
               <div class="filter-controls">
+                <label class="check"><input id="bountyOnlyCheck" type="checkbox" /> Bounty Leads Only</label>
                 <input id="findingSearchInput" type="search" placeholder="Filter findings..." />
                 <select id="severityFilter">
                   <option value="ALL">All Severities</option>
