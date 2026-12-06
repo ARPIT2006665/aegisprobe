@@ -4,6 +4,29 @@ import { classifyFindingBounty, summarizeBountyPotential } from './bountyClassif
 
 export const SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'];
 
+export const CONFIDENCE_LEVELS = new Set(['CONFIRMED', 'HIGH', 'MEDIUM', 'LOW']);
+
+function inferFindingConfidence(id, severity) {
+  const ruleId = String(id || '');
+  if (
+    /^(?:CORS-ARBITRARY|CORS-NULL-ORIGIN|CORS-REGEX-BYPASS|CORS-WILDCARD-CREDS|JWT-ALG-NONE|JWT-WEAK-HMAC|JWT-EMBEDDED-JWK|JWKS-PRIVATE-KEY|JWKS-WEAK-RSA|APPSEC-OPEN-REDIRECT|APPSEC-RACE-CONDITION|RULE-HEADER-ACL-BYPASS|DNS-SUBDOMAIN-TAKEOVER|TLS-CERT-EXPIRED|TLS-SELF-SIGNED|TLS-HOSTNAME-MISMATCH|EXPOSED-ENV|EXPOSED-GIT-|EXPOSED-SPRING-ACTUATOR-ENV|EXPOSED-TERRAFORM-STATE|EXPOSED-BACKUP-SQL|EXPOSED-DUMP-SQL|EXPOSED-HTPASSWD|EXPOSED-NPMRC|EXPOSED-SOURCEMAP|SAST-TAINT-|CVE-|SEC-AWS-|SEC-GITHUB-|SEC-STRIPE-LIVE|SEC-PRIVATE-KEY|SEC-NPM-|SEC-PYPI-|SEC-GCP-|SEC-SLACK-|SEC-DB-URI-CREDS|HTTP-HTTPS-DOWNGRADE|DEP-LOCK-HTTP-TARBALL|DEP-PY-EXTRA-INDEX-URL|CICD-GHA-PWN-REQUEST|CICD-GHA-PERMISSIVE-TOKEN)/.test(
+      ruleId,
+    )
+  ) {
+    return 'CONFIRMED';
+  }
+  if (
+    /^(?:APPSEC-GRAPHQL-|APPSEC-IDOR-|EXPOSED-SWAGGER|EXPOSED-OPENAPI|EXPOSED-PHPINFO|EXPOSED-APACHE-STATUS|HTTP-TRACE-ENABLED|HTTP-NO-HTTPS-REDIRECT|DNS-|TLS-|HDR-|COOKIE-|SAST-|IAC-|CICD-|DEP-|SIEM-|SEC-SENDGRID|SEC-HUGGINGFACE|SEC-MAILGUN|SEC-SQUARE)/.test(
+      ruleId,
+    )
+  ) {
+    return 'HIGH';
+  }
+  if (severity === 'CRITICAL' || severity === 'HIGH') return 'HIGH';
+  if (severity === 'INFO') return 'HIGH';
+  return 'MEDIUM';
+}
+
 export const SEVERITY_ORDER = {
   CRITICAL: 5,
   HIGH: 4,
@@ -49,8 +72,14 @@ export function createFinding({
   poc = undefined,
   fixSnippet = '',
   references = undefined,
+  confidence = undefined,
+  verified = undefined,
 }) {
   const normalizedSeverity = SEVERITY_ORDER[severity] ? severity : 'INFO';
+  const resolvedConfidence = CONFIDENCE_LEVELS.has(String(confidence || '').toUpperCase())
+    ? String(confidence).toUpperCase()
+    : inferFindingConfidence(id, normalizedSeverity);
+  const isVerified = typeof verified === 'boolean' ? verified : resolvedConfidence === 'CONFIRMED' || resolvedConfidence === 'HIGH';
   const resolvedCvss = resolveFindingCvss({ id, severity: normalizedSeverity, cvss });
   const enriched = enrichFindingReportFields({
     id,
@@ -78,6 +107,8 @@ export function createFinding({
     stepsToReproduce: enriched.stepsToReproduce,
     poc: enriched.poc,
     fixSnippet: enriched.fixSnippet,
+    confidence: resolvedConfidence,
+    verified: isVerified,
     bounty: classifyFindingBounty({ id, category, severity: normalizedSeverity }),
     remediation,
     cwe,
@@ -115,10 +146,20 @@ export function calculateSecurityScore(findings) {
     LOW: 0,
     INFO: 0,
   };
+  const accuracySummary = {
+    CONFIRMED: 0,
+    HIGH: 0,
+    MEDIUM: 0,
+    LOW: 0,
+  };
 
   for (const f of findings) {
     const sev = SEVERITY_ORDER[f.severity] ? f.severity : 'INFO';
     counts[sev] += 1;
+    const conf = CONFIDENCE_LEVELS.has(String(f.confidence || '').toUpperCase())
+      ? String(f.confidence).toUpperCase()
+      : 'HIGH';
+    accuracySummary[conf] += 1;
   }
 
   let totalPenalty = 0;
@@ -148,6 +189,7 @@ export function calculateSecurityScore(findings) {
     riskLevel,
     totalFindings: findings.length,
     counts,
+    accuracySummary,
     bountySummary: summarizeBountyPotential(findings),
   };
 }

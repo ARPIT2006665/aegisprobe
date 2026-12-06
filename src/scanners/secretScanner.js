@@ -271,7 +271,7 @@ export function calculateShannonEntropy(str) {
   return entropy;
 }
 
-function isLikelyPlaceholder(secret) {
+function isLikelyPlaceholder(secret, isGeneric = false) {
   const lower = secret.toLowerCase();
   if (PLACEHOLDER_INDICATORS.some((p) => lower.includes(p))) {
     return true;
@@ -281,6 +281,15 @@ function isLikelyPlaceholder(secret) {
   }
   if (lower.startsWith('${') || lower.startsWith('process.env')) {
     return true;
+  }
+  if (isGeneric) {
+    // Reject English UI labels/error keys like "forgot-your-password" or "invalid_api_key"
+    if (/^[a-z]{2,}(?:[-_][a-z]{2,}){1,}$/.test(secret)) {
+      return true;
+    }
+    if (calculateShannonEntropy(secret) < 2.6) {
+      return true;
+    }
   }
   return false;
 }
@@ -306,15 +315,20 @@ export function scanText(text, options = {}) {
     return { matches: [], findings: [] };
   }
 
+  const isWebSource = /^https?:\/\//i.test(source);
   const matches = [];
   const seenKeys = new Set();
 
   for (const rule of SECRET_RULES) {
     const regex = new RegExp(rule.pattern.source, rule.pattern.flags);
+    const isGenericRule =
+      rule.id === 'SEC-GENERIC-CREDENTIAL' ||
+      rule.id === 'SEC-ENV-UNQUOTED-SECRET' ||
+      rule.id === 'SEC-JWT-TOKEN';
     let m;
     while ((m = regex.exec(text)) !== null) {
       const captured = m[1] || m[0];
-      if (!captured || isLikelyPlaceholder(captured)) {
+      if (!captured || isLikelyPlaceholder(captured, isGenericRule)) {
         continue;
       }
 
@@ -328,10 +342,22 @@ export function scanText(text, options = {}) {
       if (seenKeys.has(dedupeKey)) continue;
       seenKeys.add(dedupeKey);
 
+      const isPublicGoogleWebKey = rule.id === 'SEC-GOOGLE-API-KEY' && isWebSource;
+      const confidence = isPublicGoogleWebKey
+        ? 'MEDIUM'
+        : isGenericRule || rule.id === 'SEC-URL-QUERY-TOKEN'
+          ? 'MEDIUM'
+          : 'CONFIRMED';
+
       matches.push({
         ruleId: rule.id,
         ruleName: rule.name,
         severity: rule.severity,
+        confidence,
+        verified: confidence === 'CONFIRMED',
+        note: isPublicGoogleWebKey
+          ? ' Note: Browser JS often intentionally embeds Firebase/Google Maps API keys — verify unrestricted API billing/scopes before submitting.'
+          : '',
         source,
         line,
         redacted: redactSecret(captured),
@@ -344,12 +370,15 @@ export function scanText(text, options = {}) {
     }
   }
 
-  // Heuristic high-entropy check on env/config token assignments not already matched by specific rules
-  const entropyRegex = /\b(?:TOKEN|SECRET|KEY|CREDENTIAL|AUTH|API|SIGNING)[A-Z0-9_]*\s*[:=]\s*['"]?([A-Za-z0-9+/_-]{24,})['"]?/gi;
+  // Heuristic high-entropy check on env/config token assignments (excluding public keys, site keys, hashes, and UUIDs)
+  const PUBLIC_KEY_NAME_RE = /(?:public|pub_?key|publishable|site_?key|sitekey|recaptcha|captcha|turnstile|hcaptcha|vapid|client_?id|analytics|tracking|gtm|ga_|integrity|sha(?:256|384|512)|checksum|nonce|fingerprint|hash|webpack|chunk|version)/i;
+  const entropyRegex = /\b([A-Z0-9_]*(?:TOKEN|SECRET|KEY|CREDENTIAL|AUTH|API|SIGNING)[A-Z0-9_]*)\s*[:=]\s*['"]?([A-Za-z0-9+/_=-]{24,})['"]?/gi;
   let em;
   while ((em = entropyRegex.exec(text)) !== null) {
-    const candidate = em[1];
-    if (!candidate || isLikelyPlaceholder(candidate)) continue;
+    const keyName = em[1] || '';
+    const candidate = em[2];
+    if (!candidate || PUBLIC_KEY_NAME_RE.test(keyName) || isLikelyPlaceholder(candidate, true)) continue;
+    if (/^[0-9a-f]{32,64}$/i.test(candidate) && !/(?:SECRET|TOKEN|PRIVATE)/i.test(keyName)) continue;
     const entropy = calculateShannonEntropy(candidate);
     if (entropy < 4.3) continue;
 
@@ -361,6 +390,9 @@ export function scanText(text, options = {}) {
       ruleId: 'SEC-HIGH-ENTROPY',
       ruleName: 'High-Entropy Secret Token',
       severity: 'MEDIUM',
+      confidence: 'MEDIUM',
+      verified: false,
+      note: '',
       source,
       line,
       redacted: redactSecret(candidate),
@@ -376,7 +408,9 @@ export function scanText(text, options = {}) {
       category: 'Secrets & Leaks',
       title: `${match.ruleName} Exposed`,
       severity: match.severity,
-      description: `Detected potential ${match.ruleName} in ${match.source} at line ${match.line} (entropy ${match.entropy}).`,
+      confidence: match.confidence,
+      verified: match.verified,
+      description: `Detected ${match.verified ? 'confirmed-pattern' : 'potential'} ${match.ruleName} in ${match.source} at line ${match.line} (entropy ${match.entropy}).${match.note || ''}`,
       evidence: `Location: ${match.source}:${match.line} | Value: ${match.redacted}`,
       remediation: match.remediation,
       cwe: match.cwe,

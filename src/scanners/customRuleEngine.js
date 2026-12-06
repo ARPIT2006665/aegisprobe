@@ -269,7 +269,9 @@ export async function runDifferentialAccessProbes(baseUrl, options = {}) {
   const findings = [];
   let checksRun = 0;
 
-  // 1. Safe 403 -> 200 ACL Header Override Differential
+  // 1. Safe 403 -> 200 ACL Header Override Differential (with baseline & negative control verification)
+  const homeRes = await requester(`${cleanBase}/`, { method: 'GET', timeoutMs }).catch(() => null);
+
   for (const adminPath of ['/admin', '/api/admin']) {
     try {
       checksRun += 1;
@@ -282,16 +284,36 @@ export async function runDifferentialAccessProbes(baseUrl, options = {}) {
             headers: { [overrideHdr]: adminPath },
             timeoutMs,
           });
-          if (bypassRes.statusCode === 200 && bypassRes.body && !/Forbidden|Unauthorized|Login Required/i.test(bypassRes.body.slice(0, 300))) {
+          if (
+            bypassRes.statusCode === 200 &&
+            bypassRes.body &&
+            !/Forbidden|Unauthorized|Login Required|Access Denied/i.test(bypassRes.body.slice(0, 300))
+          ) {
+            // Eliminate false positives when GET / simply serves the normal homepage ignoring override headers
+            if (homeRes && homeRes.statusCode === 200 && bypassRes.body === homeRes.body) {
+              continue;
+            }
+            checksRun += 1;
+            const controlRes = await requester(`${cleanBase}/`, {
+              method: 'GET',
+              headers: { [overrideHdr]: '/__aegisprobe_nonexistent_control_404__' },
+              timeoutMs,
+            }).catch(() => null);
+            if (controlRes && controlRes.statusCode === 200 && controlRes.body === bypassRes.body) {
+              continue;
+            }
+
             findings.push(
               createFinding({
                 id: 'RULE-HEADER-ACL-BYPASS',
                 category: 'Access Control',
                 title: `Path ACL Bypass via ${overrideHdr} Header (${adminPath})`,
                 severity: 'HIGH',
+                confidence: 'CONFIRMED',
+                verified: true,
                 cvss: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N',
-                description: `Direct request to ${adminPath} returned HTTP ${baseRes.statusCode}, whereas sending "${overrideHdr}: ${adminPath}" returned HTTP 200.`,
-                evidence: `${adminPath} -> HTTP ${baseRes.statusCode} | ${overrideHdr}: ${adminPath} -> HTTP 200`,
+                description: `Direct request to ${adminPath} returned HTTP ${baseRes.statusCode}, whereas sending "${overrideHdr}: ${adminPath}" returned HTTP 200 with non-homepage response content (confirmed against negative control).`,
+                evidence: `${adminPath} -> HTTP ${baseRes.statusCode} | ${overrideHdr}: ${adminPath} -> HTTP 200 (distinct from baseline/control)`,
                 remediation: `Strip untrusted "${overrideHdr}" override headers at the edge proxy and enforce authorization after final route normalization.`,
                 cwe: 'CWE-284',
                 owasp: 'A01:2021 Broken Access Control',
@@ -337,14 +359,27 @@ export async function runDifferentialAccessProbes(baseUrl, options = {}) {
           timeoutMs,
         });
 
-        const sameBody = unauthRes.statusCode === 200 && unauthRes.body === authRes.body && authRes.body.length > 10;
-        if (sameBody && /"(?:email|phone|ssn|address|role|account|userId|owner|balance)"/i.test(authRes.body)) {
+        const isHtml = /^\s*<!doctype\s+html|^\s*<html/i.test(authRes.body);
+        const sameBody = !isHtml && unauthRes.statusCode === 200 && unauthRes.body === authRes.body && authRes.body.length > 10;
+        let parsedJson = null;
+        try {
+          parsedJson = JSON.parse(authRes.body);
+        } catch {
+          parsedJson = null;
+        }
+        const looksPrivateJson =
+          parsedJson &&
+          typeof parsedJson === 'object' &&
+          /"(?:email|phone|ssn|address|role|account|userId|owner|balance)"/i.test(authRes.body);
+        if (sameBody && looksPrivateJson) {
           findings.push(
             createFinding({
               id: 'APPSEC-IDOR-AUTH-BYPASS',
               category: 'Access Control',
               title: `Missing Object/Auth Enforcement on ${p} (${altHdr ? 'Cross-User BOLA' : 'Unauthenticated Access'})`,
               severity: 'HIGH',
+              confidence: altHdr ? 'CONFIRMED' : 'HIGH',
+              verified: Boolean(altHdr),
               cvss: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N',
               description: `Sensitive user/object endpoint ${p} returned identical 200 OK data without valid ownership/session enforcement.`,
               evidence: `GET ${p} -> HTTP 200 identical payload across ${altHdr ? 'primary & secondary auth contexts' : 'authenticated & unauthenticated requests'}`,

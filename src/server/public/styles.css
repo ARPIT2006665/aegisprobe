@@ -356,6 +356,17 @@ body {
   background: #1e293b;
   color: var(--muted);
 }
+.chip-confirmed {
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  font-weight: 700;
+}
+.chip-verify {
+  background: rgba(234, 179, 8, 0.14);
+  color: #fde047;
+  border: 1px solid rgba(234, 179, 8, 0.35);
+}
 
 .finding-desc { font-size: 13px; color: #cbd5e1; margin: 8px 0; }
 .finding-detail {

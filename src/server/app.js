@@ -188,13 +188,14 @@ export function createDashboardServer(options = {}) {
           res.end(formatHtmlReport(report));
           return;
         }
+        const verifiedOnly = reqUrl.searchParams.get('verifiedOnly') === 'true';
         if (fmt === 'h1' || fmt === 'hackerone' || fmt === 'bugcrowd' || fmt === 'intigriti') {
           const platform = fmt === 'hackerone' ? 'h1' : fmt;
           res.writeHead(200, {
             'Content-Type': 'text/markdown; charset=utf-8',
             'Content-Disposition': `attachment; filename="aegisprobe-${platform}-${report.id.slice(0, 8)}.md"`,
           });
-          res.end(formatMarkdownReport(report, { platform, bountyOnly: true }));
+          res.end(formatMarkdownReport(report, { platform, bountyOnly: true, verifiedOnly }));
           return;
         }
         if (fmt === 'md' || fmt === 'markdown') {
@@ -203,7 +204,7 @@ export function createDashboardServer(options = {}) {
             'Content-Type': 'text/markdown; charset=utf-8',
             'Content-Disposition': `attachment; filename="aegisprobe-${report.id.slice(0, 8)}.md"`,
           });
-          res.end(formatMarkdownReport(report, { bountyOnly }));
+          res.end(formatMarkdownReport(report, { bountyOnly, verifiedOnly }));
           return;
         }
         if (fmt === 'sbom' || fmt === 'cyclonedx') {

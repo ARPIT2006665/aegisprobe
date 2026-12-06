@@ -414,7 +414,7 @@ export async function auditDependencies(rootDir, options = {}) {
       const registryHosts = new Set();
 
       for (const p of lockPackages) {
-        if (p.resolved) {
+        if (p.resolved && /^https?:\/\//i.test(p.resolved)) {
           if (/^http:\/\//i.test(p.resolved)) httpResolved += 1;
           try {
             registryHosts.add(new URL(p.resolved).hostname);
@@ -740,13 +740,20 @@ export async function auditDependencies(rootDir, options = {}) {
       try {
         const regRes = await regFetcher(regUrl, options.timeoutMs || 4000);
         if (regRes?.statusCode === 404) {
+          const isScopedNpm = item.ecosystem === 'npm' && item.name.startsWith('@');
           findings.push(
             createFinding({
               id: `DEP-CONFUSION-UNCLAIMED-PUBLIC-${item.name.toUpperCase()}`,
               category: 'Supply Chain',
-              title: `Unclaimed Public ${item.ecosystem} Package Name "${item.name}"`,
-              severity: 'HIGH',
-              description: `Package "${item.name}" is declared in manifests but does not exist (HTTP 404) on public ${item.ecosystem}. If builds fall back to public registries, attackers could claim this name.`,
+              title: isScopedNpm
+                ? `Private/404 Scoped npm Package "${item.name}" (Verify @scope Org Ownership)`
+                : `Unclaimed Public ${item.ecosystem} Package Name "${item.name}"`,
+              severity: isScopedNpm ? 'LOW' : 'HIGH',
+              confidence: isScopedNpm ? 'LOW' : 'CONFIRMED',
+              verified: !isScopedNpm,
+              description: isScopedNpm
+                ? `Scoped npm package "${item.name}" returned 404 publicly, which is normal for private packages if the @scope organization on npmjs.org is already owned by the company.`
+                : `Unscoped package "${item.name}" is declared in manifests but does not exist (HTTP 404) on public ${item.ecosystem}. If builds fall back to public registries, attackers could claim this name.`,
               evidence: `${regUrl} -> HTTP 404`,
               remediation: `Reserve "${item.name}" or isolate private dependencies via scoped registry pinning.`,
               cwe: 'CWE-427',

@@ -390,23 +390,54 @@ export async function probeAppSec(baseUrl, options = {}) {
   const targetHost = new URL(cleanBase).hostname;
   const findings = [];
 
-  // 0. Passive HTML Form Anti-CSRF Audit
+  // 0. Passive HTML Form Anti-CSRF Audit (skipping cookie-less search/newsletter forms, CAPTCHA, external action, or global meta CSRF tokens)
   if (options.sampleBody) {
-    const formRe = /<form\b([^>]*)>([\s\S]*?)<\/form>/gi;
-    let fm;
-    while ((fm = formRe.exec(String(options.sampleBody))) !== null) {
-      const attrs = fm[1] || '';
-      const inner = fm[2] || '';
-      if (!/\bmethod\s*=\s*['"]?post\b/i.test(attrs)) continue;
-      if (!/(?:csrf|_token|xsrf|authenticity_token|__RequestVerificationToken)/i.test(inner)) {
+    const bodyStr = String(options.sampleBody);
+    const hasGlobalCsrfMeta = /<meta\b[^>]*name\s*=\s*['"](?:csrf-token|_csrf|csrf_token|xsrf-token)['"][^>]*>/i.test(bodyStr);
+    const hasNoCookiesAtAll = Array.isArray(options.setCookieHeaders) && options.setCookieHeaders.length === 0;
+    const cookiesAllSameSite =
+      Array.isArray(options.setCookieHeaders) &&
+      options.setCookieHeaders.length > 0 &&
+      options.setCookieHeaders.every((c) => /SameSite\s*=\s*(?:Strict|Lax)/i.test(String(c)));
+
+    if (!hasGlobalCsrfMeta && !cookiesAllSameSite) {
+      const formRe = /<form\b([^>]*)>([\s\S]*?)<\/form>/gi;
+      let fm;
+      while ((fm = formRe.exec(bodyStr)) !== null) {
+        const attrs = fm[1] || '';
+        const inner = fm[2] || '';
+        if (!/\bmethod\s*=\s*['"]?post\b/i.test(attrs)) continue;
+        if (/(?:csrf|_token|xsrf|authenticity_token|__RequestVerificationToken|g-recaptcha|h-captcha|cf-turnstile)/i.test(inner)) {
+          continue;
+        }
+        const actionMatch = attrs.match(/\baction\s*=\s*['"]?([^'"\s>]+)/i);
+        const actionVal = actionMatch?.[1] || '';
+        if (/^https?:\/\//i.test(actionVal)) {
+          try {
+            if (new URL(actionVal).hostname !== targetHost) continue;
+          } catch {
+            // ignore malformed action
+          }
+        }
+        const looksSearchOrNewsletter =
+          /(?:\/search|newsletter|subscribe|unsubscribe)/i.test(actionVal) ||
+          /type\s*=\s*['"]?search\b/i.test(inner);
+        const looksStateChanging = /(?:transfer|delete|password|email|account|admin|update|withdraw|pay|settings|checkout|role)/i.test(
+          `${actionVal} ${inner}`,
+        );
+        if (looksSearchOrNewsletter) continue;
+        if (hasNoCookiesAtAll && !looksStateChanging) continue;
+
         findings.push(
           createFinding({
             id: 'APPSEC-MISSING-CSRF-TOKEN',
             category: 'Session Security',
             title: 'POST Form Lacks Apparent Anti-CSRF Token Field',
             severity: 'MEDIUM',
+            confidence: looksStateChanging ? 'HIGH' : 'MEDIUM',
+            verified: false,
             cvss: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:L/A:N',
-            description: 'Detected an HTML <form method="post"> without an obvious hidden anti-CSRF token input field.',
+            description: 'Detected an HTML <form method="post"> without an anti-CSRF token field or global CSRF meta tag.',
             evidence: `<form ${attrs.trim().slice(0, 100)}> missing CSRF input`,
             remediation: 'Include per-session cryptographic CSRF tokens on state-changing forms alongside SameSite=Lax/Strict cookies.',
             cwe: 'CWE-352',
@@ -419,20 +450,28 @@ export async function probeAppSec(baseUrl, options = {}) {
     }
   }
 
-  // 0b. Safe Prototype Pollution Query Canary Probe
+  // 0b. Safe Prototype Pollution Query Canary Probe (non-HTML + persistence verification)
   try {
     const ppUrl = `${cleanBase}/?__proto__%5BaegisPolluted%5D=1&constructor%5Bprototype%5D%5BaegisPolluted%5D=1`;
     const ppRes = await sendHttpRequest(ppUrl, { method: 'GET', timeoutMs });
-    if (ppRes.statusCode === 200 && ppRes.body.includes('"aegisPolluted"') && !ppRes.body.includes('__proto__')) {
+    const ppCt = String(ppRes.headers?.['content-type'] || '').toLowerCase();
+    const isHtmlPp = ppCt.includes('text/html') || /^\s*<!doctype\s+html|^\s*<html/i.test(ppRes.body);
+    if (ppRes.statusCode === 200 && !isHtmlPp && ppRes.body.includes('"aegisPolluted"') && !ppRes.body.includes('__proto__')) {
+      const followUp = await sendHttpRequest(`${cleanBase}/`, { method: 'GET', timeoutMs }).catch(() => null);
+      const persistedAcrossRequests = Boolean(followUp && followUp.statusCode === 200 && followUp.body.includes('"aegisPolluted"'));
       findings.push(
         createFinding({
           id: 'APPSEC-PROTOTYPE-POLLUTION-PROBE',
           category: 'Access Control',
           title: 'Potential Query Parameter Prototype Pollution Signal',
           severity: 'HIGH',
+          confidence: persistedAcrossRequests ? 'CONFIRMED' : 'HIGH',
+          verified: persistedAcrossRequests,
           cvss: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:H/A:L',
-          description: 'Endpoint echoed injected prototype-polluted property key without explicit parameter key.',
-          evidence: `GET ${ppUrl} reflected "aegisPolluted"`,
+          description: persistedAcrossRequests
+            ? 'Server reflected prototype-polluted property key AND persisted it across a clean follow-up request.'
+            : 'Endpoint echoed injected prototype-polluted property key in non-HTML response without explicit parameter key.',
+          evidence: `GET ${ppUrl} reflected "aegisPolluted"${persistedAcrossRequests ? ' (persisted on subsequent clean GET /)' : ''}`,
           remediation: 'Sanitize __proto__, constructor, and prototype keys when parsing query strings or merging objects.',
           cwe: 'CWE-1321',
           location: ppUrl,
@@ -491,7 +530,12 @@ export async function probeAppSec(baseUrl, options = {}) {
         } catch {
           locUrl = null;
         }
-        if (locUrl && locUrl.hostname === 'evil.aegisprobe.invalid') {
+        if (locUrl && (locUrl.protocol === 'https:' || locUrl.protocol === 'http:') && locUrl.hostname === 'evil.aegisprobe.invalid') {
+          const basePathOnly = pathTemplate.split('?')[0];
+          const baselineRes = await sendHttpRequest(`${cleanBase}${basePathOnly}`, { method: 'GET', timeoutMs }).catch(() => null);
+          const baselineLoc = baselineRes?.headers?.location || '';
+          if (baselineLoc.includes('evil.aegisprobe.invalid')) continue;
+
           openRedirectFound = probeUrl;
           findings.push(
             createFinding({
@@ -499,6 +543,8 @@ export async function probeAppSec(baseUrl, options = {}) {
               category: 'Access Control',
               title: 'Unvalidated Open Redirect Vulnerability',
               severity: 'HIGH',
+              confidence: 'CONFIRMED',
+              verified: true,
               description: `Endpoint redirected externally to "${locUrl.toString()}" based on unvalidated query parameter.`,
               evidence: `GET ${probeUrl} -> HTTP ${res.statusCode} Location: ${res.headers.location}`,
               remediation: 'Allow only relative paths or strictly allowlisted destination domains before redirecting.',
@@ -525,21 +571,24 @@ export async function probeAppSec(baseUrl, options = {}) {
         { query: '{ __schema { types { name fields { name } } } }' },
         timeoutMs,
       );
-      if (gqlRes.statusCode === 200 && gqlRes.body.includes('__schema') && gqlRes.body.includes('"types"')) {
+      let parsedGql = null;
+      if (gqlRes.statusCode === 200 && gqlRes.body.includes('__schema')) {
+        try {
+          parsedGql = JSON.parse(gqlRes.body);
+        } catch {
+          parsedGql = null;
+        }
+      }
+      if (Array.isArray(parsedGql?.data?.__schema?.types)) {
         graphqlIntrospection = true;
         const sensitiveFields = [];
-        try {
-          const parsed = JSON.parse(gqlRes.body);
-          for (const t of parsed?.data?.__schema?.types || []) {
-            if (String(t.name || '').startsWith('__')) continue;
-            for (const fld of t.fields || []) {
-              if (SENSITIVE_SCHEMA_FIELD_RE.test(fld.name)) {
-                sensitiveFields.push(`${t.name}.${fld.name}`);
-              }
+        for (const t of parsedGql.data.__schema.types) {
+          if (String(t.name || '').startsWith('__')) continue;
+          for (const fld of t.fields || []) {
+            if (SENSITIVE_SCHEMA_FIELD_RE.test(fld.name)) {
+              sensitiveFields.push(`${t.name}.${fld.name}`);
             }
           }
-        } catch {
-          // ignore schema JSON parse failure
         }
 
         findings.push(
@@ -548,8 +597,10 @@ export async function probeAppSec(baseUrl, options = {}) {
             category: 'API Security',
             title: 'GraphQL Introspection Enabled in Endpoint',
             severity: 'MEDIUM',
+            confidence: 'CONFIRMED',
+            verified: true,
             description: `GraphQL endpoint at ${gqlUrl} exposes full schema introspection (__schema).${sensitiveFields.length > 0 ? ` Sensitive-looking schema fields observed: ${sensitiveFields.slice(0, 6).join(', ')}.` : ''}`,
-            evidence: `POST ${gqlUrl} -> HTTP 200 (returned __schema types${sensitiveFields.length ? `; fields: ${sensitiveFields.slice(0, 6).join(', ')}` : ''})`,
+            evidence: `POST ${gqlUrl} -> HTTP 200 (returned ${parsedGql.data.__schema.types.length} __schema types${sensitiveFields.length ? `; fields: ${sensitiveFields.slice(0, 6).join(', ')}` : ''})`,
             remediation: 'Disable GraphQL introspection in production environments and enforce field-level authorization.',
             cwe: 'CWE-200',
             owasp: 'A05:2021 Security Misconfiguration',
@@ -562,7 +613,15 @@ export async function probeAppSec(baseUrl, options = {}) {
       // Check GET-based introspection bypass when POST did not return schema
       const getGqlUrl = `${gqlUrl}?query=${encodeURIComponent('{__schema{types{name}}}')}`;
       const getGqlRes = await sendHttpRequest(getGqlUrl, { timeoutMs });
-      if (getGqlRes.statusCode === 200 && getGqlRes.body.includes('__schema') && getGqlRes.body.includes('"types"')) {
+      let parsedGetGql = null;
+      if (getGqlRes.statusCode === 200 && getGqlRes.body.includes('__schema')) {
+        try {
+          parsedGetGql = JSON.parse(getGqlRes.body);
+        } catch {
+          parsedGetGql = null;
+        }
+      }
+      if (Array.isArray(parsedGetGql?.data?.__schema?.types)) {
         graphqlIntrospection = true;
         findings.push(
           createFinding({
@@ -570,8 +629,10 @@ export async function probeAppSec(baseUrl, options = {}) {
             category: 'API Security',
             title: 'GraphQL Introspection Enabled via GET Query',
             severity: 'MEDIUM',
+            confidence: 'CONFIRMED',
+            verified: true,
             description: `GraphQL endpoint at ${gqlUrl} serves schema introspection over HTTP GET.`,
-            evidence: `GET ${getGqlUrl} -> HTTP 200 (__schema)`,
+            evidence: `GET ${getGqlUrl} -> HTTP 200 (${parsedGetGql.data.__schema.types.length} __schema types)`,
             remediation: 'Disable GraphQL introspection across both POST and GET handlers in production.',
             cwe: 'CWE-200',
             location: gqlUrl,
@@ -580,22 +641,34 @@ export async function probeAppSec(baseUrl, options = {}) {
         break;
       }
 
-      // Field suggestion leak check ("Did you mean") when introspection is off
+      // Field suggestion leak check ("Cannot query field ... Did you mean") strictly on valid GraphQL JSON error responses
       const sugRes = await sendPostJson(gqlUrl, { query: '{ __aegis_probe_field }' }, timeoutMs);
-      if (sugRes.body && /Did you mean/i.test(sugRes.body)) {
-        findings.push(
-          createFinding({
-            id: 'APPSEC-GRAPHQL-SUGGESTIONS',
-            category: 'API Security',
-            title: 'GraphQL Field Suggestion Leakage ("Did you mean")',
-            severity: 'LOW',
-            description: `GraphQL endpoint at ${gqlUrl} discloses schema field hints when queried with unknown field names.`,
-            evidence: sugRes.body.slice(0, 140),
-            remediation: 'Disable schema field suggestions in production GraphQL validation errors.',
-            cwe: 'CWE-200',
-            location: gqlUrl,
-          }),
-        );
+      if (sugRes.body && sugRes.body.includes('Did you mean')) {
+        let sugJson = null;
+        try {
+          sugJson = JSON.parse(sugRes.body);
+        } catch {
+          sugJson = null;
+        }
+        const gqlErrors = Array.isArray(sugJson?.errors) ? sugJson.errors : [];
+        const hasGqlSuggestion = gqlErrors.some((e) => /Cannot query field/i.test(String(e?.message || '')) && /Did you mean/i.test(String(e?.message || '')));
+        if (hasGqlSuggestion) {
+          findings.push(
+            createFinding({
+              id: 'APPSEC-GRAPHQL-SUGGESTIONS',
+              category: 'API Security',
+              title: 'GraphQL Field Suggestion Leakage ("Did you mean")',
+              severity: 'LOW',
+              confidence: 'CONFIRMED',
+              verified: true,
+              description: `GraphQL endpoint at ${gqlUrl} discloses schema field hints when queried with unknown field names.`,
+              evidence: sugRes.body.slice(0, 140),
+              remediation: 'Disable schema field suggestions in production GraphQL validation errors.',
+              cwe: 'CWE-200',
+              location: gqlUrl,
+            }),
+          );
+        }
       }
     } catch {
       // non-fatal probe error
@@ -607,7 +680,9 @@ export async function probeAppSec(baseUrl, options = {}) {
       const ideRes = await sendHttpRequest(`${cleanBase}${idePath}`, { timeoutMs });
       if (
         ideRes.statusCode === 200 &&
-        /(?:GraphiQL|graphql-playground|Apollo Sandbox|Altair GraphQL)/i.test(ideRes.body)
+        /(?:id=["']graphiql["']|GraphiQL\.createFetcher|GraphQLPlayground\.init|embeddable-sandbox|AltairGraphQL\.init|apollographql\.com\/sandbox)/i.test(
+          ideRes.body,
+        )
       ) {
         findings.push(
           createFinding({

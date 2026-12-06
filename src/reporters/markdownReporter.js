@@ -25,10 +25,13 @@ export function formatMarkdownReport(report, options = {}) {
   const rawFindings = report.findings || [];
   const platform = options.platform ? String(options.platform).toLowerCase() : null;
   const bountyOnly = Boolean(options.bountyOnly || platform === 'h1' || platform === 'bugcrowd' || platform === 'intigriti');
+  const verifiedOnly = Boolean(options.verifiedOnly);
 
-  const findings = bountyOnly
-    ? rawFindings.filter((f) => f.bounty?.signal !== 'NOISE_OOS')
-    : rawFindings;
+  const findings = rawFindings.filter((f) => {
+    if (bountyOnly && f.bounty?.signal === 'NOISE_OOS') return false;
+    if (verifiedOnly && f.confidence !== 'CONFIRMED' && f.confidence !== 'HIGH' && !f.verified) return false;
+    return true;
+  });
   const testedDate = String(report.completedAt || report.startedAt || new Date().toISOString()).slice(0, 10);
   const lines = [];
 
@@ -45,8 +48,11 @@ export function formatMarkdownReport(report, options = {}) {
   lines.push(`- **Report ID:** \`${safeInline(report.id || 'N/A')}\``);
   lines.push(`- **Duration:** ${report.durationMs || 0}ms`);
   lines.push(`- **Security Posture:** **${summary.score}/100 (Grade ${summary.grade})** — **${summary.riskLevel} RISK**`);
-  if (bountyOnly) {
-    lines.push(`- **Triage Filter:** Showing **${findings.length}** actionable Bounty/Chainable lead(s) (filtered out ${rawFindings.length - findings.length} OOS/Informative item(s)).`);
+  if (bountyOnly || verifiedOnly) {
+    const modeTags = [bountyOnly ? 'Bounty/Chainable Leads' : null, verifiedOnly ? 'Verified/High-Confidence Only' : null]
+      .filter(Boolean)
+      .join(' + ');
+    lines.push(`- **Triage Filter (${modeTags}):** Showing **${findings.length}** actionable lead(s) (filtered out ${rawFindings.length - findings.length} OOS/Informative item(s)).`);
   }
   lines.push('');
   lines.push('## Severity Summary');
@@ -78,7 +84,7 @@ export function formatMarkdownReport(report, options = {}) {
     findings.forEach((f, idx) => {
       lines.push(`### ${idx + 1}. [${f.severity}] ${f.title}`);
       lines.push('');
-      lines.push(`- **Rule ID:** \`${safeInline(f.id)}\` | **Category:** ${safeInline(f.category)}`);
+      lines.push(`- **Rule ID:** \`${safeInline(f.id)}\` | **Category:** ${safeInline(f.category)} | **Confidence:** \`${safeInline(f.confidence || 'HIGH')}\``);
       if (f.cvss) {
         lines.push(`- **CVSS v3.1:** **${f.cvss.score.toFixed(1)}** (\`${f.cvss.vector}\`)`);
       }

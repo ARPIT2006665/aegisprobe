@@ -3,12 +3,26 @@ import { createFinding } from '../core/scoring.js';
 import { sendHttpRequest } from './httpAuditor.js';
 import { scanText } from './secretScanner.js';
 
-function isHtmlPage(body) {
-  return /^\s*<!doctype\s+html|^\s*<html/i.test(String(body || ''));
+function isHtmlPage(body, headers = null) {
+  const ct = String(headers?.['content-type'] || '').toLowerCase();
+  if (ct.includes('text/html') || ct.includes('application/xhtml+xml')) return true;
+  return /^\s*<!doctype\s+html|^\s*<html|^\s*<(?:head|body|title|meta|script|div)\b/i.test(String(body || '').slice(0, 600));
+}
+
+function parseNonHtmlJson(body, headers = null) {
+  if (isHtmlPage(body, headers)) return null;
+  try {
+    const parsed = JSON.parse(body);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
 }
 
 function isSoft404Body(body) {
-  return /(?:page\s+not\s+found|404\s+not\s+found|cannot\s+(?:get|find)\s+\/)/i.test(String(body || '').slice(0, 1200));
+  return /(?:page\s+not\s+found|404\s+not\s+found|the\s+requested\s+url\s+was\s+not\s+found|cannot\s+(?:get|find)\s+\/|"status"\s*:\s*404)/i.test(
+    String(body || '').slice(0, 1500),
+  );
 }
 
 const SENSITIVE_PATH_CHECKS = [
@@ -20,8 +34,8 @@ const SENSITIVE_PATH_CHECKS = [
     severity: 'CRITICAL',
     cwe: 'CWE-200',
     remediation: 'Block access to dotfiles in web server config and never deploy .env files inside web root.',
-    validate: (status, _headers, body) =>
-      status === 200 && !isHtmlPage(body) && /^[A-Z0-9_]{2,}\s*=\s*.+/m.test(body),
+    validate: (status, headers, body) =>
+      status === 200 && !isHtmlPage(body, headers) && /^[A-Z0-9_]{2,}\s*=\s*.+/m.test(body),
   },
   {
     path: '/.env.local',
@@ -31,8 +45,8 @@ const SENSITIVE_PATH_CHECKS = [
     severity: 'CRITICAL',
     cwe: 'CWE-200',
     remediation: 'Deny HTTP access to all .env* files and rotate any credentials inside.',
-    validate: (status, _headers, body) =>
-      status === 200 && !isHtmlPage(body) && /^[A-Z0-9_]{2,}\s*=\s*.+/m.test(body),
+    validate: (status, headers, body) =>
+      status === 200 && !isHtmlPage(body, headers) && /^[A-Z0-9_]{2,}\s*=\s*.+/m.test(body),
   },
   {
     path: '/.env.production',
@@ -42,8 +56,8 @@ const SENSITIVE_PATH_CHECKS = [
     severity: 'CRITICAL',
     cwe: 'CWE-200',
     remediation: 'Deny HTTP access to all .env* files and rotate exposed production credentials immediately.',
-    validate: (status, _headers, body) =>
-      status === 200 && !isHtmlPage(body) && /^[A-Z0-9_]{2,}\s*=\s*.+/m.test(body),
+    validate: (status, headers, body) =>
+      status === 200 && !isHtmlPage(body, headers) && /^[A-Z0-9_]{2,}\s*=\s*.+/m.test(body),
   },
   {
     path: '/.npmrc',
@@ -53,8 +67,8 @@ const SENSITIVE_PATH_CHECKS = [
     severity: 'CRITICAL',
     cwe: 'CWE-200',
     remediation: 'Block dotfiles in web root and revoke any exposed npm registry tokens.',
-    validate: (status, _headers, body) =>
-      status === 200 && !isHtmlPage(body) && /(?:registry=|_authToken|\/\/.*:_auth)/i.test(body),
+    validate: (status, headers, body) =>
+      status === 200 && !isHtmlPage(body, headers) && /(?:registry=|_authToken|\/\/.*:_auth)/i.test(body),
   },
   {
     path: '/.htpasswd',
@@ -64,8 +78,8 @@ const SENSITIVE_PATH_CHECKS = [
     severity: 'CRITICAL',
     cwe: 'CWE-522',
     remediation: 'Move .htpasswd outside the web root and deny dotfile access.',
-    validate: (status, _headers, body) =>
-      status === 200 && !isHtmlPage(body) && /^[^:\s]+:(?:\$apr1\$|\$2[aby]\$|\{SHA\})/m.test(body),
+    validate: (status, headers, body) =>
+      status === 200 && !isHtmlPage(body, headers) && /^[^:\s]+:(?:\$apr1\$|\$2[aby]\$|\{SHA\})/m.test(body),
   },
   {
     path: '/.git/HEAD',
@@ -75,8 +89,8 @@ const SENSITIVE_PATH_CHECKS = [
     severity: 'CRITICAL',
     cwe: 'CWE-538',
     remediation: 'Block /.git/ paths completely at your reverse proxy or remove .git from web root.',
-    validate: (status, _headers, body) =>
-      status === 200 && (/^ref:\s+refs\//i.test(body.trim()) || /^[0-9a-f]{40}$/i.test(body.trim())),
+    validate: (status, headers, body) =>
+      status === 200 && !isHtmlPage(body, headers) && (/^ref:\s+refs\//i.test(body.trim()) || /^[0-9a-f]{40}$/i.test(body.trim())),
   },
   {
     path: '/.git/config',
@@ -86,8 +100,8 @@ const SENSITIVE_PATH_CHECKS = [
     severity: 'HIGH',
     cwe: 'CWE-538',
     remediation: 'Deny all HTTP access to /.git directories immediately.',
-    validate: (status, _headers, body) =>
-      status === 200 && (/\[core\]/i.test(body) || /\[remote\s+"/i.test(body)),
+    validate: (status, headers, body) =>
+      status === 200 && !isHtmlPage(body, headers) && (/^\s*\[core\]/im.test(body) || /^\s*\[remote\s+"/im.test(body)),
   },
   {
     path: '/.DS_Store',
@@ -108,8 +122,11 @@ const SENSITIVE_PATH_CHECKS = [
     severity: 'CRITICAL',
     cwe: 'CWE-200',
     remediation: 'Store Terraform state exclusively in encrypted remote backends (S3/GCS/TF Cloud), never web servers.',
-    validate: (status, _headers, body) =>
-      status === 200 && body.includes('"terraform_version"') && body.includes('"resources"'),
+    validate: (status, headers, body) => {
+      if (status !== 200) return false;
+      const json = parseNonHtmlJson(body, headers);
+      return Boolean(json && typeof json.terraform_version === 'string' && json.resources && typeof json.resources === 'object');
+    },
   },
   {
     path: '/package.json',
@@ -119,14 +136,10 @@ const SENSITIVE_PATH_CHECKS = [
     severity: 'LOW',
     cwe: 'CWE-200',
     remediation: 'Serve only compiled frontend assets rather than project root manifests.',
-    validate: (status, _headers, body) => {
+    validate: (status, headers, body) => {
       if (status !== 200) return false;
-      try {
-        const json = JSON.parse(body);
-        return Boolean(json && typeof json === 'object' && (json.name || json.dependencies));
-      } catch {
-        return false;
-      }
+      const json = parseNonHtmlJson(body, headers);
+      return Boolean(json && !Array.isArray(json) && (typeof json.name === 'string' || typeof json.dependencies === 'object'));
     },
   },
   {
@@ -137,8 +150,8 @@ const SENSITIVE_PATH_CHECKS = [
     severity: 'LOW',
     cwe: 'CWE-200',
     remediation: 'Exclude build manifests from static web server roots.',
-    validate: (status, _headers, body) =>
-      status === 200 && !isHtmlPage(body) && /^FROM\s+\S+/m.test(body),
+    validate: (status, headers, body) =>
+      status === 200 && !isHtmlPage(body, headers) && /^FROM\s+\S+/m.test(body),
   },
   {
     path: '/docker-compose.yml',
@@ -148,8 +161,8 @@ const SENSITIVE_PATH_CHECKS = [
     severity: 'MEDIUM',
     cwe: 'CWE-200',
     remediation: 'Do not serve infrastructure manifests over HTTP.',
-    validate: (status, _headers, body) =>
-      status === 200 && !isHtmlPage(body) && /^services:\s*$/m.test(body),
+    validate: (status, headers, body) =>
+      status === 200 && !isHtmlPage(body, headers) && /^services:\s*$/m.test(body),
   },
   {
     path: '/actuator/env',
@@ -159,8 +172,11 @@ const SENSITIVE_PATH_CHECKS = [
     severity: 'CRITICAL',
     cwe: 'CWE-200',
     remediation: 'Disable or restrict Spring Boot Actuator endpoints behind admin authentication.',
-    validate: (status, _headers, body) =>
-      status === 200 && (body.includes('"propertySources"') || body.includes('"activeProfiles"')),
+    validate: (status, headers, body) => {
+      if (status !== 200) return false;
+      const json = parseNonHtmlJson(body, headers);
+      return Boolean(json && (Array.isArray(json.propertySources) || Array.isArray(json.activeProfiles)));
+    },
   },
   {
     path: '/actuator/health',
@@ -170,8 +186,11 @@ const SENSITIVE_PATH_CHECKS = [
     severity: 'INFO',
     cwe: 'CWE-200',
     remediation: 'Restrict detailed health indicator outputs (show-details: never) on public routes.',
-    validate: (status, _headers, body) =>
-      status === 200 && /"status"\s*:\s*"(UP|DOWN|OUT_OF_SERVICE)"/i.test(body),
+    validate: (status, headers, body) => {
+      if (status !== 200) return false;
+      const json = parseNonHtmlJson(body, headers);
+      return Boolean(json && /^(?:UP|DOWN|OUT_OF_SERVICE)$/i.test(String(json.status || '')));
+    },
   },
   {
     path: '/actuator/heapdump',
@@ -183,7 +202,7 @@ const SENSITIVE_PATH_CHECKS = [
     cwe: 'CWE-200',
     remediation: 'Disable heapdump actuator in production; memory dumps contain plaintext secrets and session keys.',
     validate: (status, headers) =>
-      status === 200 && /octet-stream/i.test(String(headers['content-type'] || '')),
+      status === 200 && /octet-stream|x-gzip/i.test(String(headers['content-type'] || '')),
   },
   {
     path: '/metrics',
@@ -193,8 +212,8 @@ const SENSITIVE_PATH_CHECKS = [
     severity: 'LOW',
     cwe: 'CWE-200',
     remediation: 'Bind metrics endpoints to internal monitoring interfaces or enforce auth.',
-    validate: (status, _headers, body) =>
-      status === 200 && !isHtmlPage(body) && /^# (?:HELP|TYPE)\s+\w+/m.test(body),
+    validate: (status, headers, body) =>
+      status === 200 && !isHtmlPage(body, headers) && /^# (?:HELP|TYPE)\s+\w+/m.test(body),
   },
   {
     path: '/phpinfo.php',
@@ -205,7 +224,7 @@ const SENSITIVE_PATH_CHECKS = [
     cwe: 'CWE-200',
     remediation: 'Delete phpinfo.php and diagnostic scripts from production servers.',
     validate: (status, _headers, body) =>
-      status === 200 && /PHP Version\s*\d/i.test(body),
+      status === 200 && /<title>\s*(?:PHP [\d.]+ - )?phpinfo\(\)\s*<\/title>/i.test(body) && /PHP Version\s*\d/i.test(body),
   },
   {
     path: '/server-status',
@@ -216,7 +235,7 @@ const SENSITIVE_PATH_CHECKS = [
     cwe: 'CWE-200',
     remediation: 'Restrict /server-status to localhost or internal monitoring IPs.',
     validate: (status, _headers, body) =>
-      status === 200 && /Apache Server Status/i.test(body),
+      status === 200 && /<title>\s*Apache Status\s*<\/title>/i.test(body) && /Apache Server Status/i.test(body),
   },
   {
     path: '/swagger.json',
@@ -226,8 +245,11 @@ const SENSITIVE_PATH_CHECKS = [
     severity: 'LOW',
     cwe: 'CWE-200',
     remediation: 'Require authentication for internal API specifications if not meant to be public.',
-    validate: (status, _headers, body) =>
-      status === 200 && (body.includes('"swagger"') || body.includes('"openapi"')),
+    validate: (status, headers, body) => {
+      if (status !== 200) return false;
+      const json = parseNonHtmlJson(body, headers);
+      return Boolean(json && (typeof json.swagger === 'string' || typeof json.openapi === 'string') && json.paths && typeof json.paths === 'object');
+    },
   },
   {
     path: '/openapi.json',
@@ -237,8 +259,11 @@ const SENSITIVE_PATH_CHECKS = [
     severity: 'LOW',
     cwe: 'CWE-200',
     remediation: 'Gate internal OpenAPI schema endpoints behind authorization.',
-    validate: (status, _headers, body) =>
-      status === 200 && body.includes('"openapi"') && body.includes('"paths"'),
+    validate: (status, headers, body) => {
+      if (status !== 200) return false;
+      const json = parseNonHtmlJson(body, headers);
+      return Boolean(json && typeof json.openapi === 'string' && json.paths && typeof json.paths === 'object');
+    },
   },
   {
     path: '/v2/api-docs',
@@ -248,8 +273,11 @@ const SENSITIVE_PATH_CHECKS = [
     severity: 'LOW',
     cwe: 'CWE-200',
     remediation: 'Disable Swagger API docs in production profiles.',
-    validate: (status, _headers, body) =>
-      status === 200 && body.includes('"swagger"') && body.includes('"paths"'),
+    validate: (status, headers, body) => {
+      if (status !== 200) return false;
+      const json = parseNonHtmlJson(body, headers);
+      return Boolean(json && typeof json.swagger === 'string' && json.paths && typeof json.paths === 'object');
+    },
   },
   {
     path: '/swagger-ui.html',
@@ -260,7 +288,7 @@ const SENSITIVE_PATH_CHECKS = [
     cwe: 'CWE-200',
     remediation: 'Restrict interactive Swagger UI access in production.',
     validate: (status, _headers, body) =>
-      status === 200 && /swagger-ui/i.test(body),
+      status === 200 && /(?:SwaggerUIBundle|id=["']swagger-ui["'])/i.test(body),
   },
   {
     path: '/backup.sql',
@@ -270,8 +298,10 @@ const SENSITIVE_PATH_CHECKS = [
     severity: 'CRITICAL',
     cwe: 'CWE-530',
     remediation: 'Remove database dumps from web directories immediately and audit access logs.',
-    validate: (status, _headers, body) =>
-      status === 200 && /(?:CREATE TABLE|INSERT INTO|-- MySQL dump|-- PostgreSQL database)/i.test(body),
+    validate: (status, headers, body) =>
+      status === 200 &&
+      !isHtmlPage(body, headers) &&
+      /^(?:--|\/\*|SET\s+SQL_MODE|CREATE\s+(?:DATABASE|TABLE)|DROP\s+TABLE|INSERT\s+INTO)/im.test(body),
   },
   {
     path: '/dump.sql',
@@ -281,8 +311,10 @@ const SENSITIVE_PATH_CHECKS = [
     severity: 'CRITICAL',
     cwe: 'CWE-530',
     remediation: 'Remove SQL dump files from static web serving directories immediately.',
-    validate: (status, _headers, body) =>
-      status === 200 && /(?:CREATE TABLE|INSERT INTO|-- MySQL dump|-- PostgreSQL database)/i.test(body),
+    validate: (status, headers, body) =>
+      status === 200 &&
+      !isHtmlPage(body, headers) &&
+      /^(?:--|\/\*|SET\s+SQL_MODE|CREATE\s+(?:DATABASE|TABLE)|DROP\s+TABLE|INSERT\s+INTO)/im.test(body),
   },
   {
     path: '/config.json',
@@ -292,14 +324,13 @@ const SENSITIVE_PATH_CHECKS = [
     severity: 'MEDIUM',
     cwe: 'CWE-200',
     remediation: 'Keep application configuration files outside the static web root.',
-    validate: (status, _headers, body) => {
+    validate: (status, headers, body) => {
       if (status !== 200) return false;
-      try {
-        const parsed = JSON.parse(body);
-        return Boolean(parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0);
-      } catch {
-        return false;
-      }
+      const parsed = parseNonHtmlJson(body, headers);
+      if (!parsed || Array.isArray(parsed) || Object.keys(parsed).length === 0) return false;
+      return /(?:secret|token|password|passwd|api_?key|debug|db|dsn|internal|admin|private|port|host|auth|credential)/i.test(
+        body,
+      );
     },
   },
   {
@@ -310,8 +341,11 @@ const SENSITIVE_PATH_CHECKS = [
     severity: 'INFO',
     cwe: 'CWE-200',
     remediation: 'Ensure sensitive routes listed in robots.txt enforce real server-side authentication.',
-    validate: (status, _headers, body) =>
-      status === 200 && !isHtmlPage(body) && /^Disallow:\s*\/(?:admin|internal|backup|private|debug)/im.test(body),
+    validate: (status, headers, body) =>
+      status === 200 &&
+      !isHtmlPage(body, headers) &&
+      /^User-agent:/im.test(body) &&
+      /^Disallow:\s*\/(?:admin|internal|backup|private|debug)/im.test(body),
   },
 ];
 
@@ -332,9 +366,14 @@ function isBaselineMatch(baseline, res, bodyHash) {
   if (!baseline) return false;
   if (res.statusCode !== baseline.statusCode) return false;
   if (bodyHash === baseline.bodyHash) return true;
-  if (baseline.statusCode === 200 && isHtmlPage(res.body) && isHtmlPage(baseline.body)) {
+  if (baseline.statusCode === 200 && isHtmlPage(res.body, res.headers) && isHtmlPage(baseline.body, baseline.headers)) {
+    const resTitle = res.body.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]?.trim();
+    const baseTitle = baseline.body.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]?.trim();
+    if (resTitle && baseTitle && resTitle === baseTitle) {
+      return true;
+    }
     const lenDiff = Math.abs((res.body?.length || 0) - (baseline.body?.length || 0));
-    if (lenDiff <= Math.max(80, baseline.body.length * 0.05)) {
+    if (lenDiff <= Math.max(120, baseline.body.length * 0.08)) {
       return true;
     }
   }
@@ -367,6 +406,7 @@ export async function probeSensitivePaths(baseUrl, options = {}) {
     const primary = await sendHttpRequest(`${cleanBase}/__aegisprobe_notfound_${nonce}`, { timeoutMs });
     baselines.set('none', {
       statusCode: primary.statusCode,
+      headers: primary.headers,
       body: primary.body,
       bodyHash: hashBody(primary.body),
     });
@@ -379,6 +419,7 @@ export async function probeSensitivePaths(baseUrl, options = {}) {
         if (res) {
           baselines.set(key, {
             statusCode: res.statusCode,
+            headers: res.headers,
             body: res.body,
             bodyHash: hashBody(res.body),
           });

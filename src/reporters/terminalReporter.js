@@ -53,6 +53,11 @@ export function formatTerminalReport(report, options = {}) {
   lines.push(
     `  Counts -> CRITICAL: ${summary.counts?.CRITICAL || 0}  HIGH: ${summary.counts?.HIGH || 0}  MEDIUM: ${summary.counts?.MEDIUM || 0}  LOW: ${summary.counts?.LOW || 0}  INFO: ${summary.counts?.INFO || 0}`,
   );
+  if (summary.accuracySummary) {
+    lines.push(
+      `  Accuracy -> CONFIRMED: ${summary.accuracySummary.CONFIRMED || 0}  |  HIGH CONFIDENCE: ${summary.accuracySummary.HIGH || 0}  |  NEEDS REVIEW: ${(summary.accuracySummary.MEDIUM || 0) + (summary.accuracySummary.LOW || 0)}`,
+    );
+  }
 
   if (report.type === 'secret-scan') {
     lines.push(
@@ -102,7 +107,8 @@ export function formatTerminalReport(report, options = {}) {
     for (const f of findings) {
       const badge = colorize(`[${f.severity}]`, severityColor(f.severity), useColor);
       const cvssStr = f.cvss ? ` [CVSS ${f.cvss.score.toFixed(1)}]` : '';
-      lines.push(`  ${badge}${cvssStr} ${colorize(f.title, ANSI.bold, useColor)} (${f.category})`);
+      const confLabel = f.confidence ? ` [${f.confidence === 'CONFIRMED' ? 'CONFIRMED' : f.confidence === 'HIGH' ? 'HIGH CONF' : 'VERIFY'}]` : '';
+      lines.push(`  ${badge}${confLabel}${cvssStr} ${colorize(f.title, ANSI.bold, useColor)} (${f.category})`);
       if (f.location) lines.push(`      Location    : ${f.location}`);
       if (f.description) lines.push(`      Details     : ${f.description}`);
       if (f.evidence) lines.push(`      Evidence    : ${f.evidence}`);

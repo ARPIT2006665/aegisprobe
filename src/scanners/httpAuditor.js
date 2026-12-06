@@ -27,7 +27,9 @@ const BROAD_CSP_CDN_HOSTS = [
   '*.firebaseapp.com',
 ];
 
-const DOM_SINK_RE = /\b(?:document\.write(?:ln)?\s*\(|insertAdjacentHTML\s*\(|\beval\s*\(|new\s+Function\s*\()|\.(?:inner|outer)HTML\s*=|addEventListener\s*\(\s*['"]message['"]/i;
+const DOM_SINK_RE = /\b(?:document\.write(?:ln)?\s*\(|insertAdjacentHTML\s*\(|\beval\s*\(|new\s+Function\s*\()|\.(?:inner|outer)HTML\s*=/i;
+const DOM_SOURCE_RE = /(?:location\.(?:search|hash|href|pathname)|document\.(?:URL|documentURI|referrer)|window\.name|event\.data|URLSearchParams)/i;
+const VENDOR_SCRIPT_RE = /(?:^|\/)(?:jquery|react(?:-dom)?|vue|angular|bootstrap|lodash|moment|chart|gtm|gtag|analytics|cloudflare|polyfill|chunk-vendors|vendor)(?:[.-][^/]*)?\.js(?:\?|$)/i;
 
 /**
  * Sends a single HTTP/HTTPS request without throwing on non-2xx statuses.
@@ -274,36 +276,51 @@ async function probeCorsMatrix(finalUrl, finalParsed, timeoutMs, findings) {
     const vary = String(corsRes.headers.vary || '').toLowerCase();
     corsStatus = { acao: acao || null, allowCredentials: acac };
 
-    if (acao === probeOrigin && acac) {
-      findings.push(
-        createFinding({
-          id: 'CORS-ARBITRARY-ORIGIN-CREDS',
-          category: 'Access Control',
-          title: 'Critical CORS Arbitrary Origin Reflection With Credentials',
-          severity: 'CRITICAL',
-          description: 'Server reflects arbitrary Origin headers alongside Access-Control-Allow-Credentials: true, allowing cross-origin data theft.',
-          evidence: `Request Origin: ${probeOrigin} -> ACAO: ${acao}, ACAC: true`,
-          remediation: 'Validate Origin against a strict static allowlist; never reflect untrusted origins with credentials.',
-          cwe: 'CWE-942',
-          owasp: 'A01:2021 Broken Access Control',
-          location: finalUrl,
-        }),
-      );
-    } else if (acao === probeOrigin) {
-      findings.push(
-        createFinding({
-          id: 'CORS-ARBITRARY-ORIGIN',
-          category: 'Access Control',
-          title: 'Permissive CORS Arbitrary Origin Reflection',
-          severity: 'HIGH',
-          description: 'Server dynamically reflects arbitrary Origin headers in Access-Control-Allow-Origin.',
-          evidence: `Request Origin: ${probeOrigin} -> ACAO: ${acao}`,
-          remediation: 'Restrict Access-Control-Allow-Origin to explicitly trusted origins.',
-          cwe: 'CWE-942',
-          owasp: 'A01:2021 Broken Access Control',
-          location: finalUrl,
-        }),
-      );
+    if (acao === probeOrigin) {
+      // Second distinct origin check confirms genuine arbitrary reflection rather than static/specific rule
+      const confirmOrigin = 'https://verify-cors.aegisprobe.invalid';
+      const confirmRes = await sendHttpRequest(finalUrl, {
+        method: 'GET',
+        headers: { Origin: confirmOrigin },
+        timeoutMs,
+      }).catch(() => null);
+      const confirmedArbitrary = confirmRes?.headers?.['access-control-allow-origin'] === confirmOrigin;
+
+      if (confirmedArbitrary && acac) {
+        findings.push(
+          createFinding({
+            id: 'CORS-ARBITRARY-ORIGIN-CREDS',
+            category: 'Access Control',
+            title: 'Critical CORS Arbitrary Origin Reflection With Credentials',
+            severity: 'CRITICAL',
+            confidence: 'CONFIRMED',
+            verified: true,
+            description: 'Server reflects arbitrary Origin headers alongside Access-Control-Allow-Credentials: true (dual-origin verified), allowing cross-origin authenticated data theft.',
+            evidence: `Origins ${probeOrigin} & ${confirmOrigin} -> both reflected in ACAO with ACAC: true`,
+            remediation: 'Validate Origin against a strict static allowlist; never reflect untrusted origins with credentials.',
+            cwe: 'CWE-942',
+            owasp: 'A01:2021 Broken Access Control',
+            location: finalUrl,
+          }),
+        );
+      } else if (confirmedArbitrary) {
+        findings.push(
+          createFinding({
+            id: 'CORS-ARBITRARY-ORIGIN',
+            category: 'Access Control',
+            title: 'Permissive CORS Arbitrary Origin Reflection',
+            severity: 'HIGH',
+            confidence: 'CONFIRMED',
+            verified: true,
+            description: 'Server dynamically reflects arbitrary Origin headers in Access-Control-Allow-Origin (dual-origin verified).',
+            evidence: `Origins ${probeOrigin} & ${confirmOrigin} -> both reflected in ACAO`,
+            remediation: 'Restrict Access-Control-Allow-Origin to explicitly trusted origins.',
+            cwe: 'CWE-942',
+            owasp: 'A01:2021 Broken Access Control',
+            location: finalUrl,
+          }),
+        );
+      }
     } else if (acao === '*' && acac) {
       findings.push(
         createFinding({
@@ -311,6 +328,8 @@ async function probeCorsMatrix(finalUrl, finalParsed, timeoutMs, findings) {
           category: 'Access Control',
           title: 'Unsafe CORS Wildcard Combined With Credentials',
           severity: 'HIGH',
+          confidence: 'CONFIRMED',
+          verified: true,
           description: 'Server returns Access-Control-Allow-Origin: * with Access-Control-Allow-Credentials: true.',
           evidence: 'ACAO: * | ACAC: true',
           remediation: 'Never pair wildcard origins with Allow-Credentials: true.',
@@ -322,19 +341,25 @@ async function probeCorsMatrix(finalUrl, finalParsed, timeoutMs, findings) {
     }
 
     if (acao && acao !== '*' && !vary.includes('origin')) {
-      findings.push(
-        createFinding({
-          id: 'HDR-CORS-MISSING-VARY',
-          category: 'Access Control',
-          title: 'Dynamic CORS Header Without "Vary: Origin"',
-          severity: 'LOW',
-          description: 'Server sets a specific Access-Control-Allow-Origin without Vary: Origin, risking shared cache CORS poisoning.',
-          evidence: `ACAO: ${acao} | Vary: ${corsRes.headers.vary || '(missing)'}`,
-          remediation: 'Add "Vary: Origin" whenever Access-Control-Allow-Origin is dynamically determined.',
-          cwe: 'CWE-444',
-          location: finalUrl,
-        }),
-      );
+      const noOriginRes = await sendHttpRequest(finalUrl, { method: 'GET', timeoutMs }).catch(() => null);
+      const isDynamicAcao = noOriginRes && noOriginRes.headers['access-control-allow-origin'] !== acao;
+      if (isDynamicAcao) {
+        findings.push(
+          createFinding({
+            id: 'HDR-CORS-MISSING-VARY',
+            category: 'Access Control',
+            title: 'Dynamic CORS Header Without "Vary: Origin"',
+            severity: 'LOW',
+            confidence: 'CONFIRMED',
+            verified: true,
+            description: 'Server dynamically alters Access-Control-Allow-Origin by Origin without sending Vary: Origin, risking shared cache CORS poisoning.',
+            evidence: `ACAO (with Origin): ${acao} | ACAO (without Origin): ${noOriginRes.headers['access-control-allow-origin'] || '(none)'} | Vary: ${corsRes.headers.vary || '(missing)'}`,
+            remediation: 'Add "Vary: Origin" whenever Access-Control-Allow-Origin is dynamically determined.',
+            cwe: 'CWE-444',
+            location: finalUrl,
+          }),
+        );
+      }
     }
 
     // Check Origin: null (sandboxed iframe srcdoc bypass)
@@ -438,14 +463,30 @@ async function probeHostAndCacheHeaders(finalUrl, headers, timeoutMs, findings) 
       const locHeader = String(res.headers.location || '');
       const vary = String(res.headers.vary || '').toLowerCase();
       if (locHeader.includes(canaryHost) || res.body.includes(canaryHost)) {
+        // Check a clean follow-up request on the exact same cache-buster URL without override header
+        const cleanFollowUp = await sendHttpRequest(cbUrl, { method: 'GET', timeoutMs }).catch(() => null);
+        const poisonedHit = Boolean(
+          cleanFollowUp &&
+            (String(cleanFollowUp.headers.location || '').includes(canaryHost) || cleanFollowUp.body.includes(canaryHost)),
+        );
+        const resCacheControl = String(res.headers['cache-control'] || '').toLowerCase();
+        const isExplicitUncacheable = resCacheControl.includes('no-store') || resCacheControl.includes('private');
+        const isUnkeyedCacheCandidate = !vary.includes(probe.name.toLowerCase()) && (poisonedHit || !isExplicitUncacheable);
+
         findings.push(
           createFinding({
-            id: vary.includes(probe.name.toLowerCase()) ? 'APPSEC-HOST-HEADER-REFLECTION' : 'CACHE-UNKEYED-HEADER-REFLECTION',
+            id: isUnkeyedCacheCandidate ? 'CACHE-UNKEYED-HEADER-REFLECTION' : 'APPSEC-HOST-HEADER-REFLECTION',
             category: 'Access Control',
-            title: `Override Header "${probe.name}" Reflected in Response`,
-            severity: 'MEDIUM',
-            description: `Unkeyed header "${probe.name}: ${probe.value}" reflected in ${locHeader.includes(canaryHost) ? 'Location redirect' : 'response body'}, enabling host-header or cache poisoning.`,
-            evidence: `${probe.name}: ${probe.value} -> reflected at ${cbUrl}`,
+            title: poisonedHit
+              ? `Confirmed Cache Poisoning via "${probe.name}" Header`
+              : `Override Header "${probe.name}" Reflected in Response`,
+            severity: poisonedHit ? 'HIGH' : 'MEDIUM',
+            confidence: poisonedHit ? 'CONFIRMED' : 'MEDIUM',
+            verified: poisonedHit,
+            description: poisonedHit
+              ? `Unkeyed header "${probe.name}: ${probe.value}" persisted into a clean subsequent request for ${cbUrl} (confirmed Web Cache Poisoning).`
+              : `Header "${probe.name}: ${probe.value}" reflected in ${locHeader.includes(canaryHost) ? 'Location redirect' : 'response body'}${isUnkeyedCacheCandidate ? ' without Vary (follow-up clean request was uncached locally; verify CDN/proxy cacheability)' : ''}.`,
+            evidence: `${probe.name}: ${probe.value} -> reflected at ${cbUrl}${poisonedHit ? ' | Clean follow-up GET returned poisoned output' : ''}`,
             remediation: `Ignore untrusted "${probe.name}" headers at the edge/application or validate Host against a strict allowlist.`,
             cwe: 'CWE-644',
             location: finalUrl,
@@ -605,7 +646,8 @@ export async function auditHttp(target, options = {}) {
   const cspDirs = auditCspHeader(headers, finalUrl, findings);
 
   const xcto = headers['x-content-type-options'];
-  if (!xcto || String(xcto).toLowerCase() !== 'nosniff') {
+  const xctoNormalized = String(xcto || '').toLowerCase().split(',')[0].trim();
+  if (!xcto || xctoNormalized !== 'nosniff') {
     findings.push(
       createFinding({
         id: 'HDR-MISSING-XCTO',
@@ -774,31 +816,47 @@ export async function auditHttp(target, options = {}) {
   // 6. Cache & Host Override Header Probe
   await probeHostAndCacheHeaders(finalUrl, headers, timeoutMs, findings);
 
-  // 7. OPTIONS HTTP Methods Probe
+  // 7. OPTIONS HTTP Methods Probe & Live TRACE Verification
   let allowedMethods = [];
   try {
     const optRes = await sendHttpRequest(finalUrl, { method: 'OPTIONS', timeoutMs });
-    const allowHeader = optRes.headers.allow || optRes.headers['access-control-allow-methods'] || '';
+    // Inspect strictly server Allow header (not CORS Access-Control-Allow-Methods preflight metadata)
+    const allowHeader = optRes.headers.allow || '';
     allowedMethods = String(allowHeader)
       .split(',')
       .map((m) => m.trim().toUpperCase())
       .filter(Boolean);
 
     if (allowedMethods.includes('TRACE') || allowedMethods.includes('TRACK')) {
-      findings.push(
-        createFinding({
-          id: 'HTTP-TRACE-ENABLED',
-          category: 'HTTP & Headers',
-          title: 'HTTP TRACE/TRACK Method Enabled',
-          severity: 'MEDIUM',
-          description: 'Server advertises HTTP TRACE/TRACK support, which can assist Cross-Site Tracing (XST) attacks.',
-          evidence: `Allow: ${allowHeader}`,
-          remediation: 'Disable HTTP TRACE/TRACK methods in web server configuration.',
-          cwe: 'CWE-693',
-          owasp: 'A05:2021 Security Misconfiguration',
-          location: finalUrl,
-        }),
-      );
+      const traceCanary = `aegis-trace-${crypto.randomBytes(3).toString('hex')}`;
+      const traceRes = await sendHttpRequest(finalUrl, {
+        method: 'TRACE',
+        headers: { 'X-Aegis-Trace-Canary': traceCanary },
+        timeoutMs,
+      }).catch(() => null);
+
+      const traceBlocked = traceRes && [403, 405, 501].includes(traceRes.statusCode);
+      if (!traceBlocked) {
+        const echoedTrace = Boolean(traceRes && traceRes.statusCode === 200 && traceRes.body.includes(traceCanary));
+        findings.push(
+          createFinding({
+            id: 'HTTP-TRACE-ENABLED',
+            category: 'HTTP & Headers',
+            title: echoedTrace ? 'HTTP TRACE/TRACK Method Verified Active (XST Echo)' : 'HTTP TRACE/TRACK Method Enabled in Allow Header',
+            severity: echoedTrace ? 'MEDIUM' : 'LOW',
+            confidence: echoedTrace ? 'CONFIRMED' : 'LOW',
+            verified: echoedTrace,
+            description: echoedTrace
+              ? 'Server echoed request headers over HTTP TRACE, confirming Cross-Site Tracing (XST) exposure.'
+              : 'OPTIONS Allow header advertises TRACE/TRACK and TRACE / was not rejected with 405/501 (header echo not observed).',
+            evidence: echoedTrace ? `Allow: ${allowHeader} | TRACE reflected canary` : `Allow: ${allowHeader} (TRACE status: ${traceRes?.statusCode ?? 'N/A'})`,
+            remediation: 'Disable HTTP TRACE/TRACK methods in web server configuration.',
+            cwe: 'CWE-693',
+            owasp: 'A05:2021 Security Misconfiguration',
+            location: finalUrl,
+          }),
+        );
+      }
     }
 
     const riskyMethods = allowedMethods.filter((m) => ['PUT', 'DELETE', 'CONNECT', 'PROPFIND'].includes(m));
@@ -809,7 +867,9 @@ export async function auditHttp(target, options = {}) {
           category: 'HTTP & Headers',
           title: `Potentially Risky HTTP Methods Advertised (${riskyMethods.join(', ')})`,
           severity: 'LOW',
-          description: `OPTIONS response advertises mutating/WebDAV methods: ${riskyMethods.join(', ')}.`,
+          confidence: 'MEDIUM',
+          verified: false,
+          description: `OPTIONS Allow response advertises mutating/WebDAV methods: ${riskyMethods.join(', ')}.`,
           evidence: `Allow: ${allowHeader}`,
           remediation: 'Restrict allowed HTTP methods to only those required by the endpoint.',
           cwe: 'CWE-749',
@@ -822,14 +882,18 @@ export async function auditHttp(target, options = {}) {
   }
 
   // 8. Stack trace, SSR hydration blobs, linked scripts, and exposed source maps
+  const isBlogOrDocHtml =
+    finalResponse.statusCode === 200 &&
+    /<(?:article|code|pre|blockquote)\b/i.test(finalResponse.body);
   for (const pat of STACK_TRACE_PATTERNS) {
-    if (pat.test(finalResponse.body)) {
+    if (pat.test(finalResponse.body) && (!isBlogOrDocHtml || finalResponse.statusCode >= 500)) {
       findings.push(
         createFinding({
           id: 'HTTP-STACK-TRACE-LEAK',
           category: 'Information Disclosure',
           title: 'Unhandled Error or Stack Trace Disclosed in Response',
           severity: 'HIGH',
+          confidence: finalResponse.statusCode >= 500 ? 'CONFIRMED' : 'HIGH',
           description: 'Response body contains raw application stack trace or database error details.',
           evidence: finalResponse.body.match(pat)?.[0]?.slice(0, 140) || 'Stack trace pattern matched',
           remediation: 'Return generic error pages in production and log detailed stack traces server-side only.',
@@ -857,62 +921,78 @@ export async function auditHttp(target, options = {}) {
     try {
       const scriptRes = await sendHttpRequest(scriptUrl, { timeoutMs });
       if (scriptRes.statusCode >= 200 && scriptRes.statusCode < 400 && scriptRes.body) {
-        const scriptSecrets = scanText(scriptRes.body, { source: scriptUrl });
-        findings.push(...scriptSecrets.findings);
+        const isVendorScript = VENDOR_SCRIPT_RE.test(new URL(scriptUrl).pathname);
+        if (!isVendorScript) {
+          const scriptSecrets = scanText(scriptRes.body, { source: scriptUrl });
+          findings.push(...scriptSecrets.findings);
 
-        const pmRe = /(?:window\.)?addEventListener\s*\(\s*['"]message['"]/;
-        const pmMatch = pmRe.exec(scriptRes.body);
-        if (pmMatch) {
-          const handlerSlice = scriptRes.body.slice(pmMatch.index, pmMatch.index + 300);
-          if (!/\.origin\b/.test(handlerSlice)) {
+          const pmRe = /(?:window\.)?addEventListener\s*\(\s*['"]message['"]\s*,\s*([A-Za-z_$][\w$]*|\([^)]*\)\s*=>|function\b)/;
+          const pmMatch = pmRe.exec(scriptRes.body);
+          if (pmMatch) {
+            const callbackArg = pmMatch[1];
+            let hasOriginCheck = false;
+            if (callbackArg.startsWith('function') || callbackArg.includes('=>')) {
+              const handlerSlice = scriptRes.body.slice(pmMatch.index, pmMatch.index + 600);
+              hasOriginCheck = /\.origin\b/.test(handlerSlice);
+            } else {
+              const fnDefRe = new RegExp(`(?:function\\s+${callbackArg}|(?:const|let|var)\\s+${callbackArg}\\s*=)[\\s\\S]{0,600}\\.origin\\b`);
+              hasOriginCheck = fnDefRe.test(scriptRes.body) || !new RegExp(`function\\s+${callbackArg}\\b`).test(scriptRes.body);
+            }
+
+            if (!hasOriginCheck) {
+              findings.push(
+                createFinding({
+                  id: 'HTTP-CLIENT-UNSAFE-POSTMESSAGE',
+                  category: 'Client-Side Security',
+                  title: 'postMessage Listener Missing Origin Validation',
+                  severity: 'MEDIUM',
+                  confidence: 'HIGH',
+                  cvss: 'CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:C/C:L/I:L/A:N',
+                  description: `Client script ${scriptUrl} registers an inline window "message" listener without checking event.origin.`,
+                  evidence: `Script: ${scriptUrl} | addEventListener("message", ...) lacks .origin guard`,
+                  remediation: 'Always validate `if (event.origin !== "https://trusted.example") return;` inside message handlers.',
+                  cwe: 'CWE-346',
+                  location: scriptUrl,
+                }),
+              );
+            }
+          }
+
+          if (/(?:localStorage|sessionStorage)\.setItem\s*\(\s*['"][^'"]*(?:token|jwt|auth|secret|session|api_?key)[^'"]*['"]/i.test(scriptRes.body)) {
             findings.push(
               createFinding({
-                id: 'HTTP-CLIENT-UNSAFE-POSTMESSAGE',
+                id: 'HTTP-CLIENT-TOKEN-STORAGE',
                 category: 'Client-Side Security',
-                title: 'postMessage Listener Missing Origin Validation',
-                severity: 'MEDIUM',
-                cvss: 'CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:C/C:L/I:L/A:N',
-                description: `Client script ${scriptUrl} registers a window "message" listener without checking event.origin.`,
-                evidence: `Script: ${scriptUrl} | addEventListener("message", ...) lacks .origin guard`,
-                remediation: 'Always validate `if (event.origin !== "https://trusted.example") return;` inside message handlers.',
-                cwe: 'CWE-346',
+                title: 'Auth / Session Token Stored in Browser Web Storage',
+                severity: 'LOW',
+                confidence: 'HIGH',
+                cvss: 'CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N',
+                description: `Client script ${scriptUrl} persists sensitive session/token keys in localStorage or sessionStorage, making them readable by XSS.`,
+                evidence: `Script: ${scriptUrl} | localStorage/sessionStorage.setItem with token/auth key`,
+                remediation: 'Prefer HttpOnly, Secure, SameSite=Strict session cookies over localStorage/sessionStorage for auth tokens.',
+                cwe: 'CWE-922',
                 location: scriptUrl,
               }),
             );
           }
-        }
 
-        if (/(?:localStorage|sessionStorage)\.setItem\s*\(\s*['"][^'"]*(?:token|jwt|auth|secret|session|api_?key)[^'"]*['"]/i.test(scriptRes.body)) {
-          findings.push(
-            createFinding({
-              id: 'HTTP-CLIENT-TOKEN-STORAGE',
-              category: 'Client-Side Security',
-              title: 'Auth / Session Token Stored in Browser Web Storage',
-              severity: 'LOW',
-              cvss: 'CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N',
-              description: `Client script ${scriptUrl} persists sensitive session/token keys in localStorage or sessionStorage, making them readable by XSS.`,
-              evidence: `Script: ${scriptUrl} | localStorage/sessionStorage.setItem with token/auth key`,
-              remediation: 'Prefer HttpOnly, Secure, SameSite=Strict session cookies over localStorage/sessionStorage for auth tokens.',
-              cwe: 'CWE-922',
-              location: scriptUrl,
-            }),
-          );
-        }
-
-        if (DOM_SINK_RE.test(scriptRes.body)) {
-          findings.push(
-            createFinding({
-              id: 'HTTP-CLIENT-DOM-SINK',
-              category: 'Client-Side Security',
-              title: 'Potentially Unsafe DOM Sink or postMessage Listener in Script',
-              severity: 'INFO',
-              description: `Client script ${scriptUrl} contains DOM injection sinks or message event listeners that require careful origin/sanitization validation.`,
-              evidence: `Script: ${scriptUrl}`,
-              remediation: 'Validate event.origin strictly in postMessage listeners and avoid raw innerHTML/document.write.',
-              cwe: 'CWE-79',
-              location: scriptUrl,
-            }),
-          );
+          if (DOM_SINK_RE.test(scriptRes.body) && DOM_SOURCE_RE.test(scriptRes.body)) {
+            findings.push(
+              createFinding({
+                id: 'HTTP-CLIENT-DOM-SINK',
+                category: 'Client-Side Security',
+                title: 'Untrusted Browser Source & DOM Injection Sink Present in Script',
+                severity: 'LOW',
+                confidence: 'MEDIUM',
+                verified: false,
+                description: `Client script ${scriptUrl} reads user-controllable browser sources alongside DOM injection sinks (review for DOM-based XSS).`,
+                evidence: `Script: ${scriptUrl} combines DOM sink & untrusted source`,
+                remediation: 'Validate/sanitize location/postMessage/window.name inputs and use textContent instead of innerHTML.',
+                cwe: 'CWE-79',
+                location: scriptUrl,
+              }),
+            );
+          }
         }
 
         // Check source map reference or header

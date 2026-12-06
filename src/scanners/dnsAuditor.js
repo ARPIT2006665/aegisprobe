@@ -83,9 +83,9 @@ async function safeDns(fn) {
 function getRootDomainHint(hostname) {
   const parts = String(hostname || '').toLowerCase().split('.').filter(Boolean);
   if (parts.length <= 2) return hostname;
-  // Common 2-label ccTLD handling (co.uk, com.au, co.in, etc.)
+  // Common 2-label public-suffix handling (co.uk, org.uk, com.au, co.jp, com.br, etc.)
   const secondLast = parts[parts.length - 2];
-  if (parts.length >= 3 && ['co', 'com', 'org', 'net', 'gov', 'edu'].includes(secondLast) && parts[parts.length - 1].length === 2) {
+  if (parts.length >= 3 && ['co', 'com', 'org', 'net', 'gov', 'edu', 'ac', 'ne', 'or'].includes(secondLast) && parts[parts.length - 1].length === 2) {
     return parts.slice(-3).join('.');
   }
   return parts.slice(-2).join('.');
@@ -290,7 +290,10 @@ export async function auditDns(hostname, options = {}) {
       const fetcher = options.httpFetcher || ((u) => sendHttpRequest(u, { timeoutMs: 3000 }));
       try {
         const res = await fetcher(`https://${cleanHost}`).catch(() => fetcher(`http://${cleanHost}`));
-        const fp = res?.body ? TAKEOVER_HTTP_FINGERPRINTS.find((item) => item.regex.test(res.body)) : null;
+        const fp =
+          res && res.statusCode >= 400 && res.body
+            ? TAKEOVER_HTTP_FINGERPRINTS.find((item) => item.regex.test(res.body))
+            : null;
         if (fp) {
           findings.push(
             createFinding({
@@ -298,8 +301,10 @@ export async function auditDns(hostname, options = {}) {
               category: 'DNS & Email Security',
               title: `Confirmed Subdomain Takeover Fingerprint (${fp.provider})`,
               severity: 'HIGH',
-              description: `"${cleanHost}" CNAME points to "${target}" and returns an unclaimed ${fp.provider} error page.`,
-              evidence: `${cleanHost} -> ${target} | Fingerprint matched: ${fp.provider}`,
+              confidence: 'CONFIRMED',
+              verified: true,
+              description: `"${cleanHost}" CNAME points to "${target}" and returned HTTP ${res.statusCode} matching unclaimed ${fp.provider} error page.`,
+              evidence: `${cleanHost} -> ${target} | HTTP ${res.statusCode} | Fingerprint: ${fp.provider}`,
               remediation: `Deprovision the CNAME record for "${cleanHost}" or re-claim the ${fp.provider} resource immediately.`,
               cwe: 'CWE-350',
               owasp: 'A05:2021 Security Misconfiguration',

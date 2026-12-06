@@ -49,6 +49,7 @@ Scan Options:
   --ct                 Query crt.sh Certificate Transparency logs for passive subdomains
   --scope <spec>       Authorized bug bounty scope (e.g. "*.example.com,!oob.example.com")
   --bounty-only        Filter out low-value Informational/OOS noise in triage output
+  --verified-only      Show only confirmed / high-confidence findings (hide unverified heuristics)
   --race               Run safe concurrent race-condition probe on coupon/redeem endpoints
   --auth-header <h>    Optional primary auth header (e.g. "Authorization: Bearer ...")
   --alt-auth-header    Optional secondary auth header for differential BOLA checks
@@ -131,14 +132,14 @@ function formatByKind(report, format, options = {}) {
       return formatHtmlReport(report);
     case 'h1':
     case 'hackerone':
-      return formatMarkdownReport(report, { platform: 'h1', bountyOnly: true });
+      return formatMarkdownReport(report, { platform: 'h1', bountyOnly: true, verifiedOnly: Boolean(options.verifiedOnly) });
     case 'bugcrowd':
-      return formatMarkdownReport(report, { platform: 'bugcrowd', bountyOnly: true });
+      return formatMarkdownReport(report, { platform: 'bugcrowd', bountyOnly: true, verifiedOnly: Boolean(options.verifiedOnly) });
     case 'intigriti':
-      return formatMarkdownReport(report, { platform: 'intigriti', bountyOnly: true });
+      return formatMarkdownReport(report, { platform: 'intigriti', bountyOnly: true, verifiedOnly: Boolean(options.verifiedOnly) });
     case 'md':
     case 'markdown':
-      return formatMarkdownReport(report, { bountyOnly: Boolean(options.bountyOnly) });
+      return formatMarkdownReport(report, { bountyOnly: Boolean(options.bountyOnly), verifiedOnly: Boolean(options.verifiedOnly) });
     case 'sbom':
       return formatSbomReport(report);
     case 'table':
@@ -165,13 +166,22 @@ async function emitAndFinalizeReport(report, flags) {
   const format = String(flags.format || 'table').toLowerCase();
   const isBountyPlatform = ['h1', 'hackerone', 'bugcrowd', 'intigriti', 'md', 'markdown'].includes(format);
   const bountyOnly = Boolean(flags['bounty-only']);
+  const verifiedOnly = Boolean(flags['verified-only']);
   const renderReport =
-    bountyOnly && !isBountyPlatform
-      ? { ...report, findings: (report.findings || []).filter((f) => f.bounty?.signal !== 'NOISE_OOS') }
+    (bountyOnly || verifiedOnly) && !isBountyPlatform
+      ? {
+          ...report,
+          findings: (report.findings || []).filter((f) => {
+            if (bountyOnly && f.bounty?.signal === 'NOISE_OOS') return false;
+            if (verifiedOnly && f.confidence !== 'CONFIRMED' && f.confidence !== 'HIGH' && !f.verified) return false;
+            return true;
+          }),
+        }
       : report;
   const rendered = formatByKind(renderReport, format, {
     noColor: flags.color === false,
     bountyOnly,
+    verifiedOnly,
   });
   if (flags.output) {
     const outPath = path.resolve(String(flags.output));

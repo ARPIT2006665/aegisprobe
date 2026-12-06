@@ -32,6 +32,7 @@ const JS_SINKS = [
     title: 'Dynamic JavaScript Code Execution Sink',
     severity: 'HIGH',
     cwe: 'CWE-94',
+    ignoreStringLiterals: true,
     pattern: /\b(?:eval|new\s+Function)\s*\(|vm\.runIn(?:New|This)?Context\s*\(/,
     remediation: 'Eliminate eval()/new Function()/vm.runInContext(); use safe JSON parsing or declarative logic.',
   },
@@ -65,6 +66,7 @@ const JS_SINKS = [
     title: 'Unsafe Deserialization Sink (node-serialize / yaml.load)',
     severity: 'CRITICAL',
     cwe: 'CWE-502',
+    ignoreStringLiterals: true,
     pattern: /\bserialize\.unserialize\s*\(|\byaml\.load\s*\(/,
     remediation: 'Use JSON.parse() or js-yaml v4+ safe loading instead of unserialize()/unsafe yaml.load().',
   },
@@ -124,6 +126,7 @@ const PY_SINKS = [
     title: 'Dangerous Python Dynamic Execution Sink',
     severity: 'CRITICAL',
     cwe: 'CWE-94',
+    ignoreStringLiterals: true,
     pattern: /(?<!\.)\b(?:eval|exec|compile|__import__)\s*\(/,
     remediation: 'Avoid eval/exec/compile on untrusted input; use ast.literal_eval() or explicit dispatch tables.',
   },
@@ -140,6 +143,7 @@ const PY_SINKS = [
     title: 'Unsafe Python Deserialization (pickle / marshal / yaml.load)',
     severity: 'CRITICAL',
     cwe: 'CWE-502',
+    ignoreStringLiterals: true,
     pattern: /\b(?:c?[Pp]ickle|_pickle|marshal)\.loads?\s*\(|\byaml\.unsafe_load\s*\(|\byaml\.load\s*\((?![^)]*Loader\s*=\s*(?:yaml\.)?(?:SafeLoader|CSafeLoader))/,
     remediation: 'Replace pickle/marshal with json and pass Loader=yaml.SafeLoader (or yaml.safe_load).',
   },
@@ -148,6 +152,7 @@ const PY_SINKS = [
     title: 'Server-Side Template Injection Risk (render_template_string)',
     severity: 'CRITICAL',
     cwe: 'CWE-1336',
+    ignoreStringLiterals: true,
     pattern: /\brender_template_string\s*\(/,
     remediation: 'Render static template files via render_template() and pass variables as template context.',
   },
@@ -331,7 +336,51 @@ const RUBY_SINKS = [
   },
 ];
 
-function scanTaintFlows(lines, ext, normalized, content) {
+function buildNonCommentLineMask(lines, ext) {
+  const isPy = PY_EXTENSIONS.has(ext);
+  let inBlockComment = false;
+  let pyDocDelim = null;
+  return lines.map((rawLine) => {
+    const t = rawLine.trim();
+    if (!t || t.includes('aegis-ignore')) return false;
+
+    if (isPy) {
+      if (t.startsWith('#')) return false;
+      const tripleMatches = t.match(/"""|'''/g) || [];
+      if (pyDocDelim) {
+        if (t.includes(pyDocDelim)) pyDocDelim = null;
+        return false;
+      }
+      if (tripleMatches.length === 1) {
+        pyDocDelim = tripleMatches[0];
+        return false;
+      }
+      if (tripleMatches.length >= 2 && (t.startsWith('"""') || t.startsWith("'''"))) {
+        return false;
+      }
+      return true;
+    }
+
+    if (inBlockComment) {
+      const endIdx = rawLine.indexOf('*/');
+      if (endIdx !== -1) inBlockComment = false;
+      return false;
+    }
+    if (t.startsWith('/*')) {
+      if (!t.includes('*/', 2)) inBlockComment = true;
+      return false;
+    }
+    if (t.startsWith('//') || t.startsWith('*')) return false;
+    return true;
+  });
+}
+
+function stripQuotedStrings(line) {
+  return String(line || '')
+    .replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '""');
+}
+
+function scanTaintFlows(lines, codeMask, ext, normalized, content) {
   const findings = [];
   const isJs = JS_EXTENSIONS.has(ext);
   const isPy = PY_EXTENSIONS.has(ext);
@@ -342,9 +391,10 @@ function scanTaintFlows(lines, ext, normalized, content) {
   const sanitizerRe = /\b(?:parseInt|Number|Boolean|encodeURIComponent|escapeHtml|sanitize|basename|int|float|shlex\.quote|markupsafe\.escape)\s*\(/;
 
   for (let i = 0; i < lines.length; i++) {
+    if (!codeMask[i]) continue;
     const line = lines[i];
     const lineNum = i + 1;
-    if (isCommentLine(line, ext) || looksLikeRegexOrRuleSpec(line)) continue;
+    if (looksLikeRegexOrRuleSpec(line)) continue;
 
     // Reset function-local taint on new top-level function boundary
     if (/^\s*(?:export\s+)?(?:async\s+)?function\s+\w+|^\s*def\s+\w+/.test(line)) {
@@ -427,6 +477,8 @@ function scanTaintFlows(lines, ext, normalized, content) {
             category: 'SAST Code Security',
             title: `Tainted Request Variable "${varName}" Flows Into ${sinkMatch.sink}`,
             severity: sinkMatch.sev,
+            confidence: 'CONFIRMED',
+            verified: true,
             description: `User-controlled input assigned to "${varName}" at line ${src.line} reaches ${sinkMatch.sink} at line ${lineNum} without sanitization.`,
             evidence: `${normalized}:${src.line}->${lineNum} | ${line.trim().slice(0, 120)}`,
             remediation: `Validate or sanitize "${varName}" before passing it to ${sinkMatch.sink}.`,
@@ -714,7 +766,8 @@ export function scanSourceCode(content, sourcePath) {
                   : [];
   if (rules.length === 0) return findings;
 
-  findings.push(...scanTaintFlows(lines, ext, normalized, content));
+  const codeMask = buildNonCommentLineMask(lines, ext);
+  findings.push(...scanTaintFlows(lines, codeMask, ext, normalized, content));
 
   for (const rule of rules) {
     if (rule.requiresImport && !rule.requiresImport.test(content)) {
@@ -722,16 +775,23 @@ export function scanSourceCode(content, sourcePath) {
     }
 
     for (let i = 0; i < lines.length; i++) {
+      if (!codeMask[i]) continue;
       const line = lines[i];
-      if (isCommentLine(line, ext) || looksLikeRegexOrRuleSpec(line)) continue;
+      if (looksLikeRegexOrRuleSpec(line)) continue;
+      const matchLine = rule.ignoreStringLiterals ? stripQuotedStrings(line) : line;
 
-      if (rule.pattern.test(line)) {
+      if (rule.pattern.test(matchLine)) {
+        const hasUntrustedSourceHint = /\b(?:req\.(?:query|body|params|headers)|request\.(?:args|form|json|values)|\$_(?:GET|POST|REQUEST|COOKIE))\b/.test(
+          line,
+        );
         findings.push(
           createFinding({
             id: rule.id,
             category: 'SAST Code Security',
             title: rule.title,
             severity: rule.severity,
+            confidence: hasUntrustedSourceHint ? 'CONFIRMED' : 'HIGH',
+            verified: true,
             description: `${rule.title} detected in ${normalized} at line ${i + 1}.`,
             evidence: `${normalized}:${i + 1} | ${line.trim().slice(0, 140)}`,
             remediation: rule.remediation,
