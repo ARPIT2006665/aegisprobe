@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createFinding } from '../core/scoring.js';
+import { auditIacContent } from './iacAuditor.js';
 
 const IGNORED_DIRS = new Set([
   '.git',
@@ -17,6 +18,9 @@ const IGNORED_DIRS = new Set([
 
 const JS_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.ts', '.jsx', '.tsx']);
 const PY_EXTENSIONS = new Set(['.py']);
+const GO_EXTENSIONS = new Set(['.go']);
+const JAVA_EXTENSIONS = new Set(['.java']);
+const PHP_EXTENSIONS = new Set(['.php', '.phtml']);
 const TEMPLATE_EXTENSIONS = new Set(['.html', '.j2', '.jinja', '.jinja2']);
 
 const JS_SINKS = [
@@ -170,6 +174,87 @@ const PY_SINKS = [
   },
 ];
 
+const GO_SINKS = [
+  {
+    id: 'SAST-GO-CMD-INJECTION',
+    title: 'Go OS Command Injection via Shell or Dynamic Exec',
+    severity: 'CRITICAL',
+    cwe: 'CWE-78',
+    pattern: /\bexec\.Command\s*\(\s*(?:["'](?:sh|bash|cmd(?:\.exe)?)["']|[a-zA-Z_]\w*\s*,)/,
+    remediation: 'Invoke fixed binaries via exec.Command("binary", arg1, arg2) without passing a shell or user-controlled executable path.',
+  },
+  {
+    id: 'SAST-GO-SQLI',
+    title: 'Go Unsanitized SQL Query String Formatting',
+    severity: 'CRITICAL',
+    cwe: 'CWE-89',
+    pattern: /\.(?:Query|QueryRow|Exec)\s*\(\s*(?:fmt\.Sprintf\s*\(|["'][^"']*\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^"']*["']\s*\+)/i,
+    remediation: 'Use parameterized SQL queries with placeholders ($1 or ?) instead of fmt.Sprintf or concatenation.',
+  },
+  {
+    id: 'SAST-GO-TEMPLATE-XSS',
+    title: 'Go html/template Unescaped template.HTML Cast',
+    severity: 'HIGH',
+    cwe: 'CWE-79',
+    pattern: /\btemplate\.HTML\s*\(/,
+    remediation: 'Avoid casting untrusted strings to template.HTML; let html/template apply contextual escaping.',
+  },
+];
+
+const JAVA_SINKS = [
+  {
+    id: 'SAST-JAVA-CMD-INJECTION',
+    title: 'Java OS Command Execution (Runtime.exec / ProcessBuilder)',
+    severity: 'CRITICAL',
+    cwe: 'CWE-78',
+    pattern: /Runtime\.getRuntime\(\)\.exec\s*\(/,
+    remediation: 'Use ProcessBuilder with a fixed argument array and validate inputs strictly.',
+  },
+  {
+    id: 'SAST-JAVA-DESERIALIZE',
+    title: 'Unsafe Java Deserialization (ObjectInputStream.readObject)',
+    severity: 'CRITICAL',
+    cwe: 'CWE-502',
+    pattern: /\bObjectInputStream\b|\.readObject\s*\(/,
+    remediation: 'Replace Java native serialization with JSON or use ObjectInputFilter allowlists.',
+  },
+  {
+    id: 'SAST-JAVA-SQLI',
+    title: 'Java JDBC Unparameterized Statement Query',
+    severity: 'CRITICAL',
+    cwe: 'CWE-89',
+    pattern: /\.(?:executeQuery|executeUpdate|execute)\s*\(\s*["'][^"']*\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^"']*["']\s*\+/i,
+    remediation: 'Use PreparedStatement with bound ? parameters instead of concatenated Statement strings.',
+  },
+];
+
+const PHP_SINKS = [
+  {
+    id: 'SAST-PHP-CMD-INJECTION',
+    title: 'PHP OS Command Execution Sink (exec/system/shell_exec/passthru)',
+    severity: 'CRITICAL',
+    cwe: 'CWE-78',
+    pattern: /\b(?:shell_exec|system|passthru|proc_open|popen)\s*\(|\bexec\s*\(\s*\$/,
+    remediation: 'Eliminate shell calls on user input; use safe built-in PHP APIs or escapeshellarg().',
+  },
+  {
+    id: 'SAST-PHP-DESERIALIZE',
+    title: 'Unsafe PHP Object Deserialization (unserialize)',
+    severity: 'CRITICAL',
+    cwe: 'CWE-502',
+    pattern: /\bunserialize\s*\(/,
+    remediation: 'Use json_decode() instead of unserialize(), or pass ["allowed_classes" => false].',
+  },
+  {
+    id: 'SAST-PHP-SQLI',
+    title: 'PHP Superglobal Interpolated Into SQL Query',
+    severity: 'CRITICAL',
+    cwe: 'CWE-89',
+    pattern: /\b(?:mysqli_query|mysql_query|pg_query)\s*\([^;]*\$_(?:GET|POST|REQUEST|COOKIE)\b/i,
+    remediation: 'Use PDO or mysqli prepared statements with parameter binding.',
+  },
+];
+
 function isCommentLine(line, ext) {
   const t = line.trim();
   if (!t) return true;
@@ -177,6 +262,7 @@ function isCommentLine(line, ext) {
   if (PY_EXTENSIONS.has(ext) || ext === '.yml' || ext === '.yaml') {
     return t.startsWith('#');
   }
+  if (PHP_EXTENSIONS.has(ext) && t.startsWith('#')) return true;
   return t.startsWith('//') || t.startsWith('/*') || t.startsWith('*');
 }
 
@@ -383,6 +469,19 @@ export function scanSourceCode(content, sourcePath) {
     return scanGitHubWorkflow(content, normalized);
   }
 
+  const baseLower = path.basename(normalized).toLowerCase();
+  if (
+    baseLower === 'dockerfile' ||
+    baseLower.startsWith('dockerfile.') ||
+    baseLower.endsWith('.dockerfile') ||
+    ext === '.tf' ||
+    ext === '.tfvars' ||
+    ext === '.yml' ||
+    ext === '.yaml'
+  ) {
+    return auditIacContent(content, normalized);
+  }
+
   const lines = String(content || '').split(/\r?\n/);
   const findings = [];
 
@@ -410,7 +509,17 @@ export function scanSourceCode(content, sourcePath) {
     return findings;
   }
 
-  const rules = JS_EXTENSIONS.has(ext) ? JS_SINKS : PY_EXTENSIONS.has(ext) ? PY_SINKS : [];
+  const rules = JS_EXTENSIONS.has(ext)
+    ? JS_SINKS
+    : PY_EXTENSIONS.has(ext)
+      ? PY_SINKS
+      : GO_EXTENSIONS.has(ext)
+        ? GO_SINKS
+        : JAVA_EXTENSIONS.has(ext)
+          ? JAVA_SINKS
+          : PHP_EXTENSIONS.has(ext)
+            ? PHP_SINKS
+            : [];
   if (rules.length === 0) return findings;
 
   for (const rule of rules) {
@@ -485,8 +594,26 @@ export async function scanSastDirectory(rootDir, options = {}) {
       if (!includeTests && /\.(?:test|spec)\.[jt]sx?$/i.test(entry.name)) continue;
 
       const ext = path.extname(entry.name).toLowerCase();
+      const baseLower = entry.name.toLowerCase();
       const isWorkflow = relPath.includes('.github/workflows/') && (ext === '.yml' || ext === '.yaml');
-      if (!isWorkflow && !JS_EXTENSIONS.has(ext) && !PY_EXTENSIONS.has(ext) && !TEMPLATE_EXTENSIONS.has(ext)) {
+      const isIac =
+        baseLower === 'dockerfile' ||
+        baseLower.startsWith('dockerfile.') ||
+        baseLower.endsWith('.dockerfile') ||
+        ext === '.tf' ||
+        ext === '.tfvars' ||
+        ext === '.yml' ||
+        ext === '.yaml';
+      if (
+        !isWorkflow &&
+        !isIac &&
+        !JS_EXTENSIONS.has(ext) &&
+        !PY_EXTENSIONS.has(ext) &&
+        !GO_EXTENSIONS.has(ext) &&
+        !JAVA_EXTENSIONS.has(ext) &&
+        !PHP_EXTENSIONS.has(ext) &&
+        !TEMPLATE_EXTENSIONS.has(ext)
+      ) {
         continue;
       }
 

@@ -64,4 +64,13 @@ test('auditDns follows recursive CNAME chains and confirms HTTP subdomain takeov
   assert.ok(takeover);
   assert.equal(takeover.severity, 'HIGH');
   assert.ok(takeover.evidence.includes('GitHub Pages'));
+
+  const ctRes = await auditDns('app.example.org', {
+    resolver: mockResolver,
+    enableCt: true,
+    httpFetcher: async () => ({ statusCode: 200, body: 'ok' }),
+    ctFetcher: async () => [{ common_name: 'staging.example.org', name_value: 'staging.example.org' }],
+  });
+  assert.deepEqual(ctRes.ctSubdomains, ['staging.example.org']);
+  assert.ok(ctRes.findings.some((f) => f.id === 'DNS-CT-SUBDOMAINS'));
 });

@@ -3,6 +3,7 @@ import https from 'node:https';
 import path from 'node:path';
 import { createFinding } from '../core/scoring.js';
 import { calculateCvss31Score } from '../core/cvss.js';
+import { fetchCisaKevCatalog, fetchEpssScores } from '../core/threatIntel.js';
 
 const RISKY_INSTALL_SCRIPT_RE = /(curl\s+|wget\s+|powershell|iwr\s+|invoke-webrequest|bash\s+-c|sh\s+-c|\beval\b|child_process|nc\s+-e|node\s+-e|Buffer\.from|base64|chmod\s+\+x)/i;
 const UNPINNED_VERSION_RE = /^(\*|latest|x|>=\s*0\.0\.0)$/i;
@@ -601,9 +602,12 @@ export async function auditDependencies(rootDir, options = {}) {
     }
   }
 
-  // 4. Optional Online OSV.dev CVE Lookup (chunked in batches of 100) + Public Registry Confusion Check
+  // 4. Optional Online OSV.dev CVE Lookup + CISA KEV & FIRST EPSS Enrichment
   const cveMatches = [];
   let osvStatus = online ? 'queried' : 'offline';
+  let kevCatalog = new Map();
+  let epssScores = new Map();
+  const pendingCveFindings = [];
 
   if (online && osvQueries.length > 0) {
     try {
@@ -634,34 +638,78 @@ export async function auditDependencies(rootDir, options = {}) {
                 cvssObj = null;
               }
             }
+            const cveAlias = /^CVE-/i.test(v.id)
+              ? String(v.id).toUpperCase()
+              : (v.aliases || []).find((a) => /^CVE-/i.test(a))?.toUpperCase() || null;
+
             const sev = cvssObj?.severity || v.database_specific?.severity || 'HIGH';
             const normalizedSev = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].includes(String(sev).toUpperCase())
               ? String(sev).toUpperCase()
               : 'HIGH';
 
-            cveMatches.push({
-              id: v.id,
-              package: `${pkg.ecosystem}:${pkg.name}@${pkg.version}`,
-              severity: normalizedSev,
-              summary: v.summary || v.details?.slice(0, 140) || 'Known vulnerability',
-            });
-            findings.push(
-              createFinding({
-                id: `CVE-${v.id}`,
-                category: 'Known Vulnerabilities (OSV)',
-                title: `${v.id} in ${pkg.name}@${pkg.version}`,
-                severity: normalizedSev,
-                cvss: cvssObj || undefined,
-                description: v.summary || `Known vulnerability reported by OSV.dev for ${pkg.ecosystem} package ${pkg.name}.`,
-                evidence: `Package: ${pkg.ecosystem}:${pkg.name}@${pkg.version} | Advisory: ${v.id}`,
-                remediation: `Upgrade "${pkg.name}" to a patched release listed in https://osv.dev/vulnerability/${v.id}.`,
-                cwe: 'CWE-1035',
-                owasp: 'A06:2021 Vulnerable and Outdated Components',
-                location: `${pkg.ecosystem}:${pkg.name}@${pkg.version}`,
-              }),
-            );
+            pendingCveFindings.push({ vuln: v, pkg, cveAlias, cvssObj, severity: normalizedSev });
           }
         }
+      }
+
+      if (pendingCveFindings.length > 0 && options.enableThreatIntel !== false) {
+        const cveIds = pendingCveFindings.map((p) => p.cveAlias).filter(Boolean);
+        if (cveIds.length > 0) {
+          const [kevRes, epssRes] = await Promise.all([
+            fetchCisaKevCatalog({
+              timeoutMs: options.timeoutMs || 6000,
+              kevFetcher: options.kevFetcher,
+            }).catch(() => new Map()),
+            fetchEpssScores(cveIds, {
+              timeoutMs: options.timeoutMs || 6000,
+              epssFetcher: options.epssFetcher,
+            }).catch(() => new Map()),
+          ]);
+          kevCatalog = kevRes;
+          epssScores = epssRes;
+        }
+      }
+
+      for (const item of pendingCveFindings) {
+        const { vuln: v, pkg, cveAlias, cvssObj } = item;
+        const kevEntry = cveAlias ? kevCatalog.get(cveAlias) : null;
+        const epssEntry = cveAlias ? epssScores.get(cveAlias) : null;
+
+        let effectiveSev = item.severity;
+        if (kevEntry) {
+          effectiveSev = 'CRITICAL';
+        } else if (epssEntry && epssEntry.epss >= 0.5 && (effectiveSev === 'LOW' || effectiveSev === 'MEDIUM')) {
+          effectiveSev = 'HIGH';
+        }
+
+        const intelTags = [];
+        if (kevEntry) intelTags.push(`CISA KEV (Due ${kevEntry.dueDate})`);
+        if (epssEntry) intelTags.push(`EPSS ${(epssEntry.epss * 100).toFixed(1)}%`);
+
+        cveMatches.push({
+          id: v.id,
+          cve: cveAlias,
+          package: `${pkg.ecosystem}:${pkg.name}@${pkg.version}`,
+          severity: effectiveSev,
+          kev: Boolean(kevEntry),
+          epss: epssEntry ? epssEntry.epss : null,
+          summary: v.summary || v.details?.slice(0, 140) || 'Known vulnerability',
+        });
+        findings.push(
+          createFinding({
+            id: `CVE-${v.id}`,
+            category: 'Known Vulnerabilities (OSV)',
+            title: `${v.id} in ${pkg.name}@${pkg.version}${kevEntry ? ' [CISA KEV Actively Exploited]' : ''}`,
+            severity: effectiveSev,
+            cvss: cvssObj || undefined,
+            description: `${v.summary || `Known vulnerability reported by OSV.dev for ${pkg.ecosystem} package ${pkg.name}.`}${intelTags.length ? ` Threat Intel: ${intelTags.join(' | ')}.` : ''}`,
+            evidence: `Package: ${pkg.ecosystem}:${pkg.name}@${pkg.version} | Advisory: ${v.id}${cveAlias && cveAlias !== v.id ? ` (${cveAlias})` : ''}${intelTags.length ? ` | ${intelTags.join(' | ')}` : ''}`,
+            remediation: `Upgrade "${pkg.name}" to a patched release listed in https://osv.dev/vulnerability/${v.id}.`,
+            cwe: 'CWE-1035',
+            owasp: 'A06:2021 Vulnerable and Outdated Components',
+            location: `${pkg.ecosystem}:${pkg.name}@${pkg.version}`,
+          }),
+        );
       }
     } catch (err) {
       osvStatus = `error: ${err.message}`;

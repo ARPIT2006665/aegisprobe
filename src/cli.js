@@ -19,13 +19,13 @@ import { createDashboardServer } from './server/app.js';
 
 function printHelp() {
   console.log(`
-AegisProbe v1.3.0 — Security Posture Scanner, SAST, Secret Auditor & SOC Dashboard
+AegisProbe v2.0.0 — Security Posture, SAST/IaC, Threat Intel, Rule Engine & SOC Dashboard
 
 Usage:
-  aegis scan <url-or-host> [options]        Run Port, DNS, TLS, HTTP, Path & AppSec audit
+  aegis scan <url-or-host> [options]        Run Port, DNS, TLS, HTTP, Path, AppSec & Rules
   aegis secrets [dir] [options]             Scan local repo, staged diff, or git history for leaks
-  aegis sast [dir] [options]                Audit JS/TS/Python code & GitHub Actions workflows
-  aegis deps [dir] [options]                Audit dependencies for supply-chain risks & CVEs
+  aegis sast [dir] [options]                Audit Multi-Lang Code, IaC (Docker/TF/K8s) & CI/CD
+  aegis deps [dir] [options]                Audit dependencies, confusion & KEV/EPSS CVEs
   aegis logs [file] [options]               Analyze web/SSH/JSON logs for attack signatures
   aegis hook <install|uninstall|status>     Manage Git pre-commit secret guard hook
   aegis dashboard [options]                 Launch interactive SOC Web Dashboard
@@ -38,7 +38,13 @@ Scan Options:
   --no-tls             Skip TLS/SSL certificate inspection
   --no-http            Skip HTTP headers/CORS/cookie inspection
   --no-paths           Skip sensitive endpoint probing
-  --no-appsec          Skip Open Redirect, GraphQL & JWT probes
+  --no-appsec          Skip Open Redirect, GraphQL, JWT & CSRF probes
+  --no-rules           Skip declarative custom rules & ACL override probes
+  --ct                 Query crt.sh Certificate Transparency logs for passive subdomains
+  --race               Run safe concurrent race-condition probe on coupon/redeem endpoints
+  --auth-header <h>    Optional primary auth header (e.g. "Authorization: Bearer ...")
+  --alt-auth-header    Optional secondary auth header for differential BOLA checks
+  --rules <dir>        Directory containing custom JSON/YAML detection templates
   --format <fmt>       Output format: table | json | sarif | html | md (default: table)
   --output <file>      Write report to file path
   --fail-on <sev>      Exit code 2 if findings >= severity (critical|high|medium|low)
@@ -172,6 +178,12 @@ async function handleScan(positional, flags) {
     enableHttp: flags.http !== false,
     enablePaths: flags.paths !== false,
     enableAppSec: flags.appsec !== false,
+    enableRules: flags.rules !== false,
+    enableCt: Boolean(flags.ct),
+    enableRace: Boolean(flags.race),
+    rulesDir: typeof flags.rules === 'string' ? flags.rules : undefined,
+    authHeader: typeof flags['auth-header'] === 'string' ? flags['auth-header'] : undefined,
+    altAuthHeader: typeof flags['alt-auth-header'] === 'string' ? flags['alt-auth-header'] : undefined,
     onProgress: isPrettyCli
       ? (evt) => {
           if (evt.phase !== 'done') {
@@ -203,7 +215,7 @@ async function handleSecrets(positional, flags) {
     id: crypto.randomUUID(),
     type: 'secret-scan',
     tool: 'AegisProbe',
-    version: '1.3.0',
+    version: '2.0.0',
     startedAt,
     completedAt: new Date().toISOString(),
     durationMs: Date.now() - startMs,
@@ -233,7 +245,7 @@ async function handleDeps(positional, flags) {
     id: crypto.randomUUID(),
     type: 'dep-scan',
     tool: 'AegisProbe',
-    version: '1.3.0',
+    version: '2.0.0',
     startedAt,
     completedAt: new Date().toISOString(),
     durationMs: Date.now() - startMs,
@@ -272,7 +284,7 @@ async function handleLogs(positional, flags) {
     id: crypto.randomUUID(),
     type: 'log-scan',
     tool: 'AegisProbe',
-    version: '1.3.0',
+    version: '2.0.0',
     startedAt,
     completedAt: new Date().toISOString(),
     durationMs: Date.now() - startMs,
@@ -302,7 +314,7 @@ async function handleSast(positional, flags) {
     id: crypto.randomUUID(),
     type: 'sast-scan',
     tool: 'AegisProbe',
-    version: '1.3.0',
+    version: '2.0.0',
     startedAt,
     completedAt: new Date().toISOString(),
     durationMs: Date.now() - startMs,

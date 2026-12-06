@@ -1,6 +1,7 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import { createFinding } from '../core/scoring.js';
+import { fetchCtSubdomains } from '../core/threatIntel.js';
 import { sendHttpRequest } from './httpAuditor.js';
 
 const DANGLING_CNAME_PROVIDERS = [
@@ -107,6 +108,7 @@ export async function auditDns(hostname, options = {}) {
       caa: [],
       mx: [],
       cname: [],
+      ctSubdomains: [],
       findings: [],
     };
   }
@@ -312,6 +314,35 @@ export async function auditDns(hostname, options = {}) {
     }
   }
 
+  // 6. Optional Passive Certificate Transparency Subdomain Discovery (crt.sh)
+  let ctSubdomains = [];
+  if (options.enableCt || options.ctFetcher) {
+    try {
+      const ctRes = await fetchCtSubdomains(rootDomain, {
+        timeoutMs: options.timeoutMs || 5000,
+        ctFetcher: options.ctFetcher,
+      });
+      ctSubdomains = ctRes.subdomains;
+      if (ctSubdomains.length > 0) {
+        findings.push(
+          createFinding({
+            id: 'DNS-CT-SUBDOMAINS',
+            category: 'DNS & Email Security',
+            title: `Passive CT Logs Expose ${ctSubdomains.length} Subdomain(s) for ${rootDomain}`,
+            severity: 'INFO',
+            description: 'Certificate Transparency logs list historically issued TLS certificates/subdomains for this domain.',
+            evidence: `Subdomains: ${ctSubdomains.slice(0, 8).join(', ')}${ctSubdomains.length > 8 ? ` (+${ctSubdomains.length - 8} more)` : ''}`,
+            remediation: 'Audit all CT-discovered subdomains for forgotten hosts or dangling CNAME records.',
+            cwe: 'CWE-200',
+            location: rootDomain,
+          }),
+        );
+      }
+    } catch {
+      // non-fatal CT lookup
+    }
+  }
+
   return {
     skipped: false,
     domain: rootDomain,
@@ -321,6 +352,7 @@ export async function auditDns(hostname, options = {}) {
     caa: caaRecords,
     mx: mxRecords,
     cname: cnameChain,
+    ctSubdomains,
     findings,
   };
 }

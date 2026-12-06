@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AegisProbe v1.3 — Security Posture, SAST, SIEM &amp; Supply-Chain SOC Dashboard</title>
+  <title>AegisProbe v2.0 — DevSecOps Attack Surface, SAST/IaC, Threat Intel &amp; SOC Dashboard</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -18,7 +18,7 @@
         </div>
         <div>
           <h1>AegisProbe</h1>
-          <p class="subtitle">Attack Surface Scanner, Supply-Chain Auditor, Mini-SIEM &amp; Practice Lab</p>
+          <p class="subtitle">Attack Surface Scanner, SAST/IaC, Threat Intel, Rule Engine &amp; Practice Lab</p>
         </div>
       </div>
 
@@ -53,7 +53,7 @@
             <button id="tabTargetBtn" class="tab active" type="button">Web &amp; Network</button>
             <button id="tabSecretBtn" class="tab" type="button">Repo Secrets</button>
             <button id="tabDepsBtn" class="tab" type="button">Supply-Chain Deps</button>
-            <button id="tabSastBtn" class="tab" type="button">Code &amp; CI SAST</button>
+            <button id="tabSastBtn" class="tab" type="button">Code, IaC &amp; CI SAST</button>
             <button id="tabLogsBtn" class="tab" type="button">Mini-SIEM Logs</button>
           </div>
 
@@ -78,7 +78,10 @@
               <label class="check"><input id="optTls" type="checkbox" checked /> TLS / X.509</label>
               <label class="check"><input id="optHttp" type="checkbox" checked /> HTTP &amp; CORS</label>
               <label class="check"><input id="optPaths" type="checkbox" checked /> Exposed Paths</label>
-              <label class="check"><input id="optAppSec" type="checkbox" checked /> Open Redirect, GraphQL &amp; JWT</label>
+              <label class="check"><input id="optAppSec" type="checkbox" checked /> AppSec &amp; CSRF</label>
+              <label class="check"><input id="optRules" type="checkbox" checked /> Custom Rules &amp; ACL Bypass</label>
+              <label class="check"><input id="optCt" type="checkbox" /> CT Subdomains (crt.sh)</label>
+              <label class="check"><input id="optRace" type="checkbox" /> Race Condition Probe</label>
             </div>
           </form>
 
@@ -121,7 +124,7 @@
           <form id="sastScanForm" class="scan-form hidden">
             <div class="input-row">
               <div class="field grow">
-                <label for="sastDirInput">Source / Workflow Directory (JS, TS, Python, .github/workflows)</label>
+                <label for="sastDirInput">Source, IaC &amp; CI Directory (JS/TS/Py/Go/Java/PHP, Docker/TF/K8s, Workflows)</label>
                 <input id="sastDirInput" type="text" value="." placeholder="Path to repository (e.g. .)" required />
               </div>
               <div class="field submit-field">

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import path from 'node:path';
 import { parsePortSpec, parseTarget } from './targetParser.js';
 import { calculateSecurityScore, sortFindings } from './scoring.js';
 import { scanPorts } from '../scanners/portScanner.js';
@@ -7,6 +8,7 @@ import { auditHttp } from '../scanners/httpAuditor.js';
 import { probeSensitivePaths } from '../scanners/pathProber.js';
 import { auditDns } from '../scanners/dnsAuditor.js';
 import { probeAppSec } from '../scanners/appSecProber.js';
+import { runCustomRuleScan } from '../scanners/customRuleEngine.js';
 
 function deduplicateFindings(findings) {
   const seen = new Set();
@@ -47,6 +49,7 @@ export async function runTargetScan(rawTarget, options = {}) {
   const enablePaths = options.enablePaths !== false;
   const enableDns = options.enableDns !== false;
   const enableAppSec = options.enableAppSec !== false;
+  const enableRules = options.enableRules !== false;
 
   const findings = [];
   let portScan = null;
@@ -55,6 +58,7 @@ export async function runTargetScan(rawTarget, options = {}) {
   let pathAudit = null;
   let dnsAudit = null;
   let appSecAudit = null;
+  let ruleAudit = null;
 
   // 1. Port Scan
   if (enablePorts) {
@@ -83,6 +87,7 @@ export async function runTargetScan(rawTarget, options = {}) {
     dnsAudit = await auditDns(target.hostname, {
       timeoutMs,
       isLocalhost: target.isLocalhost,
+      enableCt: Boolean(options.enableCt),
     });
     findings.push(...dnsAudit.findings);
   }
@@ -146,8 +151,26 @@ export async function runTargetScan(rawTarget, options = {}) {
       sampleBody: httpAudit?.bodyPreview || '',
       setCookieHeaders: httpAudit?.rawCookies || [],
       responseHeaders: httpAudit?.headers || null,
+      enableRace: Boolean(options.enableRace),
     });
     findings.push(...appSecAudit.findings);
+  }
+
+  // 7. Declarative Custom Rules & Differential Auth/ACL Bypass Probes
+  if (enableRules && (!httpAudit || httpAudit.reachable)) {
+    onProgress({
+      phase: 'rules',
+      percent: 95,
+      message: `Executing declarative security templates & differential ACL probes on ${effectiveBaseUrl}...`,
+    });
+    ruleAudit = await runCustomRuleScan(effectiveBaseUrl, {
+      timeoutMs,
+      rulesDir: options.rulesDir || path.resolve('.aegisprobe', 'rules'),
+      authHeader: options.authHeader,
+      altAuthHeader: options.altAuthHeader,
+      authPaths: options.authPaths,
+    });
+    findings.push(...ruleAudit.findings);
   }
 
   const normalizedFindings = sortFindings(deduplicateFindings(findings));
@@ -164,7 +187,7 @@ export async function runTargetScan(rawTarget, options = {}) {
     id: crypto.randomUUID(),
     type: 'target-scan',
     tool: 'AegisProbe',
-    version: '1.3.0',
+    version: '2.0.0',
     startedAt,
     completedAt: new Date().toISOString(),
     durationMs,
@@ -190,6 +213,7 @@ export async function runTargetScan(rawTarget, options = {}) {
             caaCount: dnsAudit.caa?.length || 0,
             mxCount: dnsAudit.mx?.length || 0,
             cnameCount: dnsAudit.cname?.length || 0,
+            ctSubdomains: dnsAudit.ctSubdomains || [],
           }
         : null,
       tls: tlsAudit
@@ -227,6 +251,12 @@ export async function runTargetScan(rawTarget, options = {}) {
             openRedirectFound: appSecAudit.openRedirectFound,
             graphqlIntrospection: appSecAudit.graphqlIntrospection,
             jwtInspectedCount: appSecAudit.jwtInspectedCount,
+          }
+        : null,
+      rules: ruleAudit
+        ? {
+            templatesExecuted: ruleAudit.templatesExecuted,
+            differentialChecks: ruleAudit.differentialChecks,
           }
         : null,
     },

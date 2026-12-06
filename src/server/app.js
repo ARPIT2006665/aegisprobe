@@ -241,6 +241,11 @@ export function createDashboardServer(options = {}) {
           enableHttp: body.enableHttp !== false,
           enablePaths: body.enablePaths !== false,
           enableAppSec: body.enableAppSec !== false,
+          enableRules: body.enableRules !== false,
+          enableCt: Boolean(body.enableCt),
+          enableRace: Boolean(body.enableRace),
+          authHeader: body.authHeader,
+          altAuthHeader: body.altAuthHeader,
         });
         await storage.save(report);
         sendJson(res, 201, report);
@@ -280,6 +285,11 @@ export function createDashboardServer(options = {}) {
           enableHttp: body.enableHttp !== false,
           enablePaths: body.enablePaths !== false,
           enableAppSec: body.enableAppSec !== false,
+          enableRules: body.enableRules !== false,
+          enableCt: Boolean(body.enableCt),
+          enableRace: Boolean(body.enableRace),
+          authHeader: body.authHeader,
+          altAuthHeader: body.altAuthHeader,
           onProgress: (evt) => {
             jobState.phase = evt.phase;
             jobState.percent = evt.percent;
@@ -330,7 +340,7 @@ export function createDashboardServer(options = {}) {
           id: crypto.randomUUID(),
           type: 'secret-scan',
           tool: 'AegisProbe',
-          version: '1.3.0',
+          version: '2.0.0',
           startedAt,
           completedAt: new Date().toISOString(),
           durationMs: Date.now() - startMs,
@@ -362,7 +372,7 @@ export function createDashboardServer(options = {}) {
           id: crypto.randomUUID(),
           type: 'dep-scan',
           tool: 'AegisProbe',
-          version: '1.3.0',
+          version: '2.0.0',
           startedAt,
           completedAt: new Date().toISOString(),
           durationMs: Date.now() - startMs,
@@ -405,7 +415,7 @@ export function createDashboardServer(options = {}) {
           id: crypto.randomUUID(),
           type: 'log-scan',
           tool: 'AegisProbe',
-          version: '1.3.0',
+          version: '2.0.0',
           startedAt,
           completedAt: new Date().toISOString(),
           durationMs: Date.now() - startMs,
@@ -437,7 +447,7 @@ export function createDashboardServer(options = {}) {
           id: crypto.randomUUID(),
           type: 'sast-scan',
           tool: 'AegisProbe',
-          version: '1.3.0',
+          version: '2.0.0',
           startedAt,
           completedAt: new Date().toISOString(),
           durationMs: Date.now() - startMs,

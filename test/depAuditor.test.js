@@ -64,6 +64,7 @@ test('auditDependencies detects unpinned versions, cleartext URLs, risky install
               vulns: [
                 {
                   id: 'GHSA-demo-vuln-1',
+                  aliases: ['CVE-2024-7777'],
                   summary: 'Mock Express CVE',
                   severity: [{ type: 'CVSS_V3', score: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N' }],
                 },
@@ -77,10 +78,28 @@ test('auditDependencies detects unpinned versions, cleartext URLs, risky install
       statusCode: url.includes('acme-internal-auth') ? 404 : 200,
     });
 
+    const fakeKev = async () => ({
+      vulnerabilities: [
+        {
+          cveID: 'CVE-2024-7777',
+          vendorProject: 'Express',
+          product: 'express',
+          dueDate: '2026-12-31',
+          knownRansomwareCampaignUse: 'Known',
+        },
+      ],
+    });
+
+    const fakeEpss = async () => ({
+      data: [{ cve: 'CVE-2024-7777', epss: '0.9100', percentile: '0.9950', date: '2026-12-01' }],
+    });
+
     const res = await auditDependencies(tmpDir, {
       online: true,
       osvFetcher: fakeOsv,
       registryFetcher: fakeRegistry,
+      kevFetcher: fakeKev,
+      epssFetcher: fakeEpss,
     });
     const ids = new Set(res.findings.map((f) => f.id));
 
@@ -99,6 +118,10 @@ test('auditDependencies detects unpinned versions, cleartext URLs, risky install
     assert.ok(ids.has('DEP-PY-UNPINNED'));
     assert.ok(ids.has('DEP-CONFUSION-UNCLAIMED-PUBLIC-ACME-INTERNAL-AUTH'));
     assert.ok(ids.has('CVE-GHSA-demo-vuln-1'));
+    const kevMatch = res.cveMatches.find((c) => c.id === 'GHSA-demo-vuln-1');
+    assert.equal(kevMatch.kev, true);
+    assert.equal(kevMatch.epss, 0.91);
+    assert.equal(kevMatch.severity, 'CRITICAL');
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }

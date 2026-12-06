@@ -16,7 +16,10 @@ test('inspectJwtToken flags alg:none and missing exp', () => {
 test('probeAppSec detects open redirect, GraphQL introspection, and weak JWT on vulnerable target', async () => {
   const demo = await startVulnerableTarget({ port: 0 });
   try {
-    const res = await probeAppSec(demo.url);
+    const res = await probeAppSec(demo.url, {
+      enableRace: true,
+      sampleBody: '<form method="POST" action="/transfer"><input name="amount"></form>',
+    });
     const ids = new Set(res.findings.map((f) => f.id));
 
     assert.ok(ids.has('APPSEC-OPEN-REDIRECT'));
@@ -24,6 +27,8 @@ test('probeAppSec detects open redirect, GraphQL introspection, and weak JWT on 
     assert.ok(ids.has('JWT-WEAK-HMAC-SECRET'));
     assert.ok(ids.has('JWT-MISSING-EXP'));
     assert.ok(ids.has('JWKS-WEAK-RSA-KEY'));
+    assert.ok(ids.has('APPSEC-MISSING-CSRF-TOKEN'));
+    assert.ok(ids.has('APPSEC-RACE-CONDITION'));
   } finally {
     await demo.close();
   }

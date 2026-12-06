@@ -29,6 +29,9 @@ const els = {
   optHttp: document.getElementById('optHttp'),
   optPaths: document.getElementById('optPaths'),
   optAppSec: document.getElementById('optAppSec'),
+  optRules: document.getElementById('optRules'),
+  optCt: document.getElementById('optCt'),
+  optRace: document.getElementById('optRace'),
   secretDirInput: document.getElementById('secretDirInput'),
   maxCommitsInput: document.getElementById('maxCommitsInput'),
   optGitHistory: document.getElementById('optGitHistory'),
@@ -417,9 +420,9 @@ function renderTelemetry() {
 
   if (report.type === 'sast-scan') {
     const card = el('div', 'tele-card');
-    card.appendChild(el('h4', '', 'SAST & CI/CD Audit Telemetry'));
+    card.appendChild(el('h4', '', 'Code, IaC & CI/CD Audit Telemetry'));
     addTelemetryRow(card, 'Root Directory', report.rootDir || '-');
-    addTelemetryRow(card, 'Source & Workflow Files', report.filesScanned || 0);
+    addTelemetryRow(card, 'Files Scanned (Code/IaC/CI)', report.filesScanned || 0);
     grid.appendChild(card);
     els.telemetryView.appendChild(grid);
     return;
@@ -486,6 +489,9 @@ function renderTelemetry() {
     addTelemetryRow(card, 'DMARC', dnsMod.dmarc || (dnsMod.skipped ? '-' : 'Missing'));
     addTelemetryRow(card, 'CAA Records', dnsMod.caaCount ?? 0);
     addTelemetryRow(card, 'MX Records', dnsMod.mxCount ?? 0);
+    if (Array.isArray(dnsMod.ctSubdomains) && dnsMod.ctSubdomains.length > 0) {
+      addTelemetryRow(card, 'CT Subdomains (crt.sh)', dnsMod.ctSubdomains.length);
+    }
     grid.appendChild(card);
   }
 
@@ -501,6 +507,10 @@ function renderTelemetry() {
       addTelemetryRow(card, 'Open Redirect', report.modules.appsec.openRedirectFound ? 'Vulnerable' : 'None detected');
       addTelemetryRow(card, 'GraphQL Introspection', report.modules.appsec.graphqlIntrospection ? 'Exposed' : 'Not exposed');
       addTelemetryRow(card, 'JWTs Inspected', report.modules.appsec.jwtInspectedCount ?? 0);
+    }
+    if (report.modules.rules) {
+      addTelemetryRow(card, 'Custom Rule Probes', report.modules.rules.templatesExecuted ?? 0);
+      addTelemetryRow(card, 'Differential ACL Checks', report.modules.rules.differentialChecks ?? 0);
     }
     grid.appendChild(card);
   }
@@ -566,6 +576,9 @@ async function startTargetScan(targetOverride) {
         enableHttp: els.optHttp.checked,
         enablePaths: els.optPaths.checked,
         enableAppSec: els.optAppSec.checked,
+        enableRules: els.optRules?.checked !== false,
+        enableCt: Boolean(els.optCt?.checked),
+        enableRace: Boolean(els.optRace?.checked),
       }),
     });
     const reportId = await pollJob(job.jobId);
@@ -645,7 +658,7 @@ els.sastScanForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   showError('');
   els.runSastScanBtn.disabled = true;
-  setProgress(true, 40, 'Scanning JS/TS/Python code and GitHub Actions workflows...');
+  setProgress(true, 40, 'Scanning Multi-Lang Code, IaC (Docker/TF/K8s) & CI workflows...');
   try {
     const report = await apiFetch('/api/sast-scan', {
       method: 'POST',

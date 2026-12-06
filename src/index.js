@@ -14,6 +14,7 @@ export {
   resolveFindingCvss,
 } from './core/cvss.js';
 export { enrichFindingReportFields, shellQuote } from './core/pocBuilder.js';
+export { fetchCisaKevCatalog, fetchEpssScores, fetchCtSubdomains } from './core/threatIntel.js';
 export { runTargetScan } from './core/orchestrator.js';
 export { ScanStorage } from './core/storage.js';
 export { installPreCommitHook, uninstallPreCommitHook, getPreCommitHookStatus } from './core/gitHook.js';
@@ -28,6 +29,14 @@ export { auditDependencies } from './scanners/depAuditor.js';
 export { analyzeLogText, analyzeLogFile, SAMPLE_ATTACK_LOG } from './scanners/logAnalyzer.js';
 export { scanText, scanDirectory, scanStagedDiff, redactSecret, calculateShannonEntropy } from './scanners/secretScanner.js';
 export { scanSourceCode, scanGitHubWorkflow, scanSastDirectory } from './scanners/sastScanner.js';
+export { auditIacContent, auditIacDirectory } from './scanners/iacAuditor.js';
+export {
+  BUILTIN_CUSTOM_TEMPLATES,
+  parseRuleTemplate,
+  loadCustomRuleTemplates,
+  runDifferentialAccessProbes,
+  runCustomRuleScan,
+} from './scanners/customRuleEngine.js';
 
 export { formatJsonReport } from './reporters/jsonReporter.js';
 export { formatSarifReport } from './reporters/sarifReporter.js';

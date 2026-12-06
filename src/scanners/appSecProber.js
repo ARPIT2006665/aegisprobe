@@ -390,6 +390,92 @@ export async function probeAppSec(baseUrl, options = {}) {
   const targetHost = new URL(cleanBase).hostname;
   const findings = [];
 
+  // 0. Passive HTML Form Anti-CSRF Audit
+  if (options.sampleBody) {
+    const formRe = /<form\b([^>]*)>([\s\S]*?)<\/form>/gi;
+    let fm;
+    while ((fm = formRe.exec(String(options.sampleBody))) !== null) {
+      const attrs = fm[1] || '';
+      const inner = fm[2] || '';
+      if (!/\bmethod\s*=\s*['"]?post\b/i.test(attrs)) continue;
+      if (!/(?:csrf|_token|xsrf|authenticity_token|__RequestVerificationToken)/i.test(inner)) {
+        findings.push(
+          createFinding({
+            id: 'APPSEC-MISSING-CSRF-TOKEN',
+            category: 'Session Security',
+            title: 'POST Form Lacks Apparent Anti-CSRF Token Field',
+            severity: 'MEDIUM',
+            cvss: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:L/A:N',
+            description: 'Detected an HTML <form method="post"> without an obvious hidden anti-CSRF token input field.',
+            evidence: `<form ${attrs.trim().slice(0, 100)}> missing CSRF input`,
+            remediation: 'Include per-session cryptographic CSRF tokens on state-changing forms alongside SameSite=Lax/Strict cookies.',
+            cwe: 'CWE-352',
+            owasp: 'A01:2021 Broken Access Control',
+            location: cleanBase,
+          }),
+        );
+        break;
+      }
+    }
+  }
+
+  // 0b. Safe Prototype Pollution Query Canary Probe
+  try {
+    const ppUrl = `${cleanBase}/?__proto__%5BaegisPolluted%5D=1&constructor%5Bprototype%5D%5BaegisPolluted%5D=1`;
+    const ppRes = await sendHttpRequest(ppUrl, { method: 'GET', timeoutMs });
+    if (ppRes.statusCode === 200 && ppRes.body.includes('"aegisPolluted"') && !ppRes.body.includes('__proto__')) {
+      findings.push(
+        createFinding({
+          id: 'APPSEC-PROTOTYPE-POLLUTION-PROBE',
+          category: 'Access Control',
+          title: 'Potential Query Parameter Prototype Pollution Signal',
+          severity: 'HIGH',
+          cvss: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:H/A:L',
+          description: 'Endpoint echoed injected prototype-polluted property key without explicit parameter key.',
+          evidence: `GET ${ppUrl} reflected "aegisPolluted"`,
+          remediation: 'Sanitize __proto__, constructor, and prototype keys when parsing query strings or merging objects.',
+          cwe: 'CWE-1321',
+          location: ppUrl,
+        }),
+      );
+    }
+  } catch {
+    // non-fatal probe error
+  }
+
+  // 0c. Optional Safe Concurrent Race Condition Probe
+  if (options.enableRace) {
+    const raceUrl = `${cleanBase}${options.racePath || '/api/coupon/redeem'}`;
+    try {
+      const results = await Promise.all(
+        Array.from({ length: 5 }, () =>
+          sendPostJson(raceUrl, { code: 'AEGIS-RACE-PROBE' }, timeoutMs).catch(() => null),
+        ),
+      );
+      const redeemedOk = results.filter(
+        (r) => r && r.statusCode === 200 && /"(?:redeemed|accepted|discountApplied)"\s*:\s*true/i.test(r.body),
+      );
+      if (redeemedOk.length >= 2) {
+        findings.push(
+          createFinding({
+            id: 'APPSEC-RACE-CONDITION',
+            category: 'Business Logic & Race',
+            title: `Concurrent Request Race Condition (${redeemedOk.length}/5 Simultaneous Redemptions)`,
+            severity: 'HIGH',
+            cvss: 'CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:H/A:N',
+            description: `Firing 5 simultaneous POST requests to ${raceUrl} produced ${redeemedOk.length} concurrent success responses.`,
+            evidence: `5 concurrent requests -> ${redeemedOk.length} HTTP 200 success responses`,
+            remediation: 'Wrap check-and-update state transitions inside atomic database transactions or distributed locks.',
+            cwe: 'CWE-362',
+            location: raceUrl,
+          }),
+        );
+      }
+    } catch {
+      // non-fatal race probe error
+    }
+  }
+
   // 1. Safe Open Redirect Probe
   const evilRedirectTarget = 'https://evil.aegisprobe.invalid/landing';
   let openRedirectFound = null;

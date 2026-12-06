@@ -9,6 +9,9 @@ COPY bin ./bin
 COPY src ./src
 COPY LICENSE README.md SECURITY.md ./
 
+RUN chown -R node:node /app
+USER node
+
 EXPOSE 4040
 
 ENTRYPOINT ["node", "bin/aegis.js"]

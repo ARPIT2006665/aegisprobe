@@ -25,13 +25,17 @@ AegisProbe performs real active network, DNS, TLS, HTTP, and AppSec probing alon
   - Checks for **Open Redirects**, **GraphQL Introspection** (POST & GET bypass, `"Did you mean"` field leak, exposed IDEs), **JWT Weaknesses** (`alg: none`, `kid` traversal/SQLi, `jku`/`x5u` external/SSRF URLs, inline `jwk`, weak `HS256`/`384`/`512`), and **`/.well-known/jwks.json`** weak/private keys.
 - **Soft-404-Calibrated Sensitive Path Discovery** (`src/scanners/pathProber.js`)
   - Extension-aware baseline soft-404 calibration (`json`, `txt`, `yml`, `sql`, `php`) with `429`/`503` backoff, probing `/.env`, `/.npmrc`, `/terraform.tfstate`, `/actuator/env`, `/metrics`, `/swagger-ui.html`, `/dump.sql`, and correlating `/package.json` dependencies against scoped confusion signals.
-- **Static Code & CI/CD Workflow SAST Scanner** (`src/scanners/sastScanner.js`)
-  - Zero-dependency AST-lite/sink scanner for JavaScript/TypeScript (`eval`, `child_process`, SQL/NoSQL injection, prototype pollution, ReDoS), Python/Jinja2 (`pickle`, `yaml.load`, `subprocess shell=True`, SSTI), and **GitHub Actions** CI security (`pull_request_target` pwn-request, `${{ github.event.* }}` script injection, unpinned action tags, `write-all` permissions).
+- **Static Code, IaC & CI/CD Security Scanner** (`src/scanners/sastScanner.js`, `src/scanners/iacAuditor.js`)
+  - Zero-dependency sink scanner for **JavaScript/TypeScript, Python/Jinja2, Go, Java, and PHP** alongside **GitHub Actions** CI workflows (`pull_request_target` pwn-request, script injection, unpinned actions) and **Infrastructure-as-Code** (`Dockerfile`, Terraform `.tf`, Kubernetes & Docker Compose YAML).
+- **Declarative Custom Rule Engine & Differential Access Probes** (`src/scanners/customRuleEngine.js`)
+  - Nuclei-compatible zero-dep JSON/YAML template runner (`.aegisprobe/rules/`) + built-in cloud/OIDC/K8s/Elasticsearch rules, `403` override ACL bypass checks (`X-Original-URL`/`X-Rewrite-URL`), and authenticated differential **IDOR / BOLA** verification.
+- **External Threat Intelligence Feeds** (`src/core/threatIntel.js`)
+  - Enriches OSV.dev CVEs with **CISA KEV** active-exploitation flags & **FIRST EPSS** exploit probability scores, plus optional passive **Certificate Transparency (`crt.sh`)** subdomain enumeration.
 - **Repository & Git-History Secret Scanner + Pre-Commit Hook** (`src/scanners/secretScanner.js`, `src/core/gitHook.js`)
   - Scans files, staged git diffs (`--staged`), and `git log -p` commits for AWS, GitHub, Stripe, Google (`AIza` & `ya29.`), Slack (`xox*`/`xapp-`), npm/PyPI/HuggingFace/Square/Mailgun tokens, GCP Service Account JSONs, unquoted `.env` secrets, private keys, and sensitive artifacts (`terraform.tfstate`, `id_rsa`, `.htpasswd`).
   - `aegis hook install` installs a fast `.git/hooks/pre-commit` guard that blocks commits containing `HIGH`/`CRITICAL` secrets.
 - **Supply-Chain & Dependency Auditor** (`src/scanners/depAuditor.js`)
-  - Audits `package.json`, `package-lock.json`, `.npmrc`, and `requirements.txt` for **Dependency Confusion** (`99.x` placeholders, `--extra-index-url`, `.npmrc` unbound scopes, mixed lockfile registries, optional npm public 404 verification with `--online`), Levenshtein typosquatting, lifecycle install hooks, and chunked **OSV.dev** CVE lookups (`CVSS_V3`).
+  - Audits `package.json`, `package-lock.json`, `.npmrc`, and `requirements.txt` for **Dependency Confusion** (`99.x` placeholders, `--extra-index-url`, `.npmrc` unbound scopes, mixed lockfile registries, optional npm public 404 verification with `--online`), Levenshtein typosquatting, lifecycle install hooks, and chunked **OSV.dev + CISA KEV + EPSS** lookups (`CVSS_V3`).
 - **CVSS v3.1 Scoring, PoC cURL Builder & Markdown Bug Bounty Reports** (`src/core/cvss.js`, `src/core/pocBuilder.js`, `src/reporters/markdownReporter.js`)
   - Automatic FIRST.org **CVSS v3.1** base vector/score calculation, safe non-destructive `curl` verification commands, numbered reproduction steps, and executive **JSON / SARIF v2.1.0 / HTML / Markdown** exports.
 - **Interactive SOC Web Dashboard + Baseline Diff + Practice Lab** (`src/server/app.js`)
@@ -46,7 +50,7 @@ flowchart LR
     CLI["CLI (bin/aegis.js)"] --> ORCH["Scan Orchestrator"]
     UI["SOC Dashboard (127.0.0.1:4040)"] --> ORCH
     UI --> SEC["Secret & Pre-Commit Scanner"]
-    UI --> SAST["Code & CI/CD SAST Scanner"]
+    UI --> SAST["Code, IaC & CI/CD SAST"]
     UI --> DEP["Supply-Chain Auditor"]
     UI --> LOGS["Mini-SIEM Log Analyzer"]
     CLI --> SEC
@@ -54,12 +58,14 @@ flowchart LR
     CLI --> DEP
     CLI --> LOGS
     ORCH --> PORTS["TCP Port & Banner Scanner"]
-    ORCH --> DNS["DNS / Subdomain Takeover"]
+    ORCH --> DNS["DNS / Takeover / crt.sh CT"]
     ORCH --> TLS["TLS / X.509 Auditor"]
     ORCH --> HTTP["HTTP / CSP / CORS / Source Maps"]
     ORCH --> PATHS["Sensitive Path Prober"]
-    ORCH --> APPSEC["Redirect / GraphQL / JWT / JWKS"]
+    ORCH --> APPSEC["Redirect / GraphQL / JWT / CSRF / Race"]
+    ORCH --> RULES["Custom Rule Engine & IDOR Diff"]
     ORCH --> SCORE["Scoring, CVSS v3.1 & PoC Engine"]
+    DEP --> INTEL["CISA KEV & FIRST EPSS Feeds"]
     SCORE --> REP["Terminal / JSON / SARIF / HTML / MD"]
     SCORE --> STORE["Local Store (.aegisprobe/)"]
     LAB["Practice Lab (127.0.0.1:4100)"] -. safe testing .-> ORCH
@@ -140,20 +146,23 @@ npm test
 │   ├── core/
 │   │   ├── cvss.js              # Official CVSS v3.1 vector & base score calculator
 │   │   ├── pocBuilder.js        # Safe cURL verifier & reproduction steps builder
-│   │   ├── orchestrator.js      # Coordinates Port/DNS/HTTP/TLS/Path/AppSec audits
+│   │   ├── threatIntel.js       # CISA KEV, FIRST EPSS & crt.sh Threat Intel feeds
+│   │   ├── orchestrator.js      # Coordinates Port/DNS/HTTP/TLS/Path/AppSec/Rules
 │   │   ├── scoring.js           # Security score (0-100), grades & baseline diff
 │   │   ├── storage.js           # Local scan history persistence
 │   │   ├── gitHook.js           # Git pre-commit secret guard manager
 │   │   └── targetParser.js      # URL/host/port-range validation
 │   ├── scanners/
 │   │   ├── portScanner.js       # Async TCP port & banner scanner
-│   │   ├── dnsAuditor.js        # SPF, DMARC, CAA & HTTP takeover verifier
+│   │   ├── dnsAuditor.js        # SPF, DMARC, CAA, crt.sh & takeover verifier
 │   │   ├── tlsAuditor.js        # TLS protocol, cipher & X.509 inspector
 │   │   ├── httpAuditor.js       # Headers, CSP, CORS, Cache/Host, JS & source maps
-│   │   ├── appSecProber.js      # Redirect, GraphQL, JWT & JWKS security probes
+│   │   ├── appSecProber.js      # Redirect, GraphQL, JWT, JWKS, CSRF & Race probes
+│   │   ├── customRuleEngine.js  # JSON/YAML rule templates & differential BOLA/ACL
 │   │   ├── pathProber.js        # Multi-extension soft-404 endpoint discovery
-│   │   ├── sastScanner.js       # JS/TS/Python & GitHub Actions workflow SAST
-│   │   ├── depAuditor.js        # Supply-chain, confusion & OSV.dev CVE auditor
+│   │   ├── sastScanner.js       # Multi-lang Code (JS/Py/Go/Java/PHP) & CI SAST
+│   │   ├── iacAuditor.js        # Dockerfile, Terraform & Kubernetes IaC auditor
+│   │   ├── depAuditor.js        # Supply-chain, confusion & OSV/KEV/EPSS auditor
 │   │   ├── logAnalyzer.js       # Mini-SIEM log attack & brute-force detector
 │   │   └── secretScanner.js     # Regex + entropy secret & staged-diff scanner
 │   ├── reporters/

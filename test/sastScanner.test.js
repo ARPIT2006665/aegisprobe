@@ -127,3 +127,36 @@ test('scanSastDirectory scans workflows and skips tests by default unless includ
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('scanSourceCode detects Go, Java, and PHP SAST sinks', () => {
+  const goCode = [
+    'cmd := exec.Command("sh", "-c", userCmd)',
+    'rows, _ := db.Query(fmt.Sprintf("SELECT * FROM items WHERE id=%s", id))',
+    'out := template.HTML(untrustedInput)',
+  ].join('\n');
+  const goIds = new Set(scanSourceCode(goCode, 'cmd/server.go').map((f) => f.id));
+  assert.ok(goIds.has('SAST-GO-CMD-INJECTION'));
+  assert.ok(goIds.has('SAST-GO-SQLI'));
+  assert.ok(goIds.has('SAST-GO-TEMPLATE-XSS'));
+
+  const javaCode = [
+    'Runtime.getRuntime().exec(cmd);',
+    'ObjectInputStream ois = new ObjectInputStream(in);',
+    'stmt.executeQuery("SELECT * FROM users WHERE name=" + user);',
+  ].join('\n');
+  const javaIds = new Set(scanSourceCode(javaCode, 'App.java').map((f) => f.id));
+  assert.ok(javaIds.has('SAST-JAVA-CMD-INJECTION'));
+  assert.ok(javaIds.has('SAST-JAVA-DESERIALIZE'));
+  assert.ok(javaIds.has('SAST-JAVA-SQLI'));
+
+  const phpCode = [
+    '<?php',
+    'shell_exec($_GET["cmd"]);',
+    '$data = unserialize($_POST["blob"]);',
+    'mysqli_query($conn, "SELECT * FROM users WHERE id=" . $_GET["id"]);',
+  ].join('\n');
+  const phpIds = new Set(scanSourceCode(phpCode, 'index.php').map((f) => f.id));
+  assert.ok(phpIds.has('SAST-PHP-CMD-INJECTION'));
+  assert.ok(phpIds.has('SAST-PHP-DESERIALIZE'));
+  assert.ok(phpIds.has('SAST-PHP-SQLI'));
+});

@@ -179,7 +179,36 @@ export function startVulnerableTarget(options = {}) {
       return;
     }
 
+    if (reqUrl.pathname === '/.well-known/openid-configuration') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          issuer: `http://${host}:${port}`,
+          id_token_signing_alg_values_supported: ['RS256', 'HS256', 'none'],
+        }),
+      );
+      return;
+    }
+
+    if (reqUrl.pathname === '/admin') {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Forbidden: Admin Console Requires Privileged Access');
+      return;
+    }
+
+    if (reqUrl.pathname === '/api/coupon/redeem' && req.method === 'POST') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ redeemed: true, discountApplied: true, note: 'Intentional non-atomic lab endpoint' }));
+      return;
+    }
+
     if (reqUrl.pathname === '/') {
+      if (String(req.headers['x-original-url'] || '') === '/admin' || String(req.headers['x-rewrite-url'] || '') === '/admin') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<h1>Demo Admin Panel</h1><p>ACL Bypassed via override header</p>');
+        return;
+      }
+
       // Deliberate insecure cookie (missing HttpOnly & SameSite)
       const forwardedHost = req.headers['x-forwarded-host'] || req.headers['x-host'];
       const safeReflectedHost =
@@ -196,6 +225,7 @@ export function startVulnerableTarget(options = {}) {
 <body>
   <h1>AegisProbe Practice Vulnerable Lab</h1>
   <p>This local service intentionally exposes misconfigurations for security scanner testing.</p>
+  <form method="POST" action="/transfer"><input name="amount" value="10" /><button type="submit">Transfer</button></form>
   <script src="/app.js"></script>
 </body>
 </html>`);
