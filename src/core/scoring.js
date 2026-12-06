@@ -46,6 +46,7 @@ export function createFinding({
   impact = '',
   stepsToReproduce = undefined,
   poc = undefined,
+  fixSnippet = '',
   references = undefined,
 }) {
   const normalizedSeverity = SEVERITY_ORDER[severity] ? severity : 'INFO';
@@ -61,6 +62,7 @@ export function createFinding({
     impact,
     stepsToReproduce,
     poc,
+    fixSnippet,
   });
 
   return {
@@ -74,6 +76,7 @@ export function createFinding({
     impact: enriched.impact,
     stepsToReproduce: enriched.stepsToReproduce,
     poc: enriched.poc,
+    fixSnippet: enriched.fixSnippet,
     remediation,
     cwe,
     owasp,

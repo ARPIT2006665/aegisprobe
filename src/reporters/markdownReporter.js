@@ -108,6 +108,12 @@ export function formatMarkdownReport(report) {
         lines.push(f.remediation);
         lines.push('');
       }
+
+      if (f.fixSnippet) {
+        lines.push('#### Suggested Patch');
+        lines.push(fencedBlock(f.fixSnippet, 'text'));
+        lines.push('');
+      }
     });
   } else {
     lines.push('## Findings');

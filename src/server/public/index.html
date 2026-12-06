@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AegisProbe v2.0 — DevSecOps Attack Surface, SAST/IaC, Threat Intel &amp; SOC Dashboard</title>
+  <title>AegisProbe v3.0 — Crawler, Taint SAST/IaC, Threat Intel, SBOM &amp; SOC Dashboard</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -18,7 +18,7 @@
         </div>
         <div>
           <h1>AegisProbe</h1>
-          <p class="subtitle">Attack Surface Scanner, SAST/IaC, Threat Intel, Rule Engine &amp; Practice Lab</p>
+          <p class="subtitle">Attack Surface Crawler, Taint SAST/IaC, Threat Intel, CycloneDX SBOM &amp; Practice Lab</p>
         </div>
       </div>
 
@@ -79,9 +79,20 @@
               <label class="check"><input id="optHttp" type="checkbox" checked /> HTTP &amp; CORS</label>
               <label class="check"><input id="optPaths" type="checkbox" checked /> Exposed Paths</label>
               <label class="check"><input id="optAppSec" type="checkbox" checked /> AppSec &amp; CSRF</label>
+              <label class="check"><input id="optCrawl" type="checkbox" checked /> Auto Web Crawler</label>
               <label class="check"><input id="optRules" type="checkbox" checked /> Custom Rules &amp; ACL Bypass</label>
               <label class="check"><input id="optCt" type="checkbox" /> CT Subdomains (crt.sh)</label>
               <label class="check"><input id="optRace" type="checkbox" /> Race Condition Probe</label>
+            </div>
+            <div class="input-row" style="margin-top: 10px;">
+              <div class="field grow">
+                <label for="authHeaderInput">Primary Auth Header (Optional Differential BOLA)</label>
+                <input id="authHeaderInput" type="text" placeholder="Authorization: Bearer userA-token (optional)" />
+              </div>
+              <div class="field grow">
+                <label for="altAuthHeaderInput">Secondary Auth Header (Optional User-B)</label>
+                <input id="altAuthHeaderInput" type="text" placeholder="Authorization: Bearer userB-token (optional)" />
+              </div>
             </div>
           </form>
 
@@ -199,6 +210,7 @@
                   <button id="exportSarifBtn" class="btn btn-secondary btn-sm" type="button">Export SARIF (GitHub)</button>
                   <button id="exportHtmlBtn" class="btn btn-secondary btn-sm" type="button">Export HTML Report</button>
                   <button id="exportMdBtn" class="btn btn-secondary btn-sm" type="button">Export Markdown</button>
+                  <button id="exportSbomBtn" class="btn btn-secondary btn-sm hidden" type="button">Export SBOM (CycloneDX)</button>
                   <select id="compareSelect" class="compare-select" aria-label="Compare with baseline scan">
                     <option value="">Compare with baseline...</option>
                   </select>

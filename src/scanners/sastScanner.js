@@ -21,6 +21,9 @@ const PY_EXTENSIONS = new Set(['.py']);
 const GO_EXTENSIONS = new Set(['.go']);
 const JAVA_EXTENSIONS = new Set(['.java']);
 const PHP_EXTENSIONS = new Set(['.php', '.phtml']);
+const SOLIDITY_EXTENSIONS = new Set(['.sol']);
+const CSHARP_EXTENSIONS = new Set(['.cs']);
+const RUBY_EXTENSIONS = new Set(['.rb']);
 const TEMPLATE_EXTENSIONS = new Set(['.html', '.j2', '.jinja', '.jinja2']);
 
 const JS_SINKS = [
@@ -254,6 +257,189 @@ const PHP_SINKS = [
     remediation: 'Use PDO or mysqli prepared statements with parameter binding.',
   },
 ];
+
+const SOLIDITY_SINKS = [
+  {
+    id: 'SAST-SOL-TX-ORIGIN',
+    title: 'Solidity Authorization Using Phishable tx.origin',
+    severity: 'HIGH',
+    cwe: 'CWE-287',
+    pattern: /\brequire\s*\(\s*tx\.origin\b|tx\.origin\s*==/i,
+    remediation: 'Use `msg.sender` instead of `tx.origin` for contract authorization checks.',
+  },
+  {
+    id: 'SAST-SOL-UNCHECKED-DELEGATECALL',
+    title: 'Solidity Dangerous delegatecall / selfdestruct Usage',
+    severity: 'CRITICAL',
+    cwe: 'CWE-829',
+    pattern: /\.delegatecall\s*\(|\bselfdestruct\s*\(/,
+    remediation: 'Restrict delegatecall target addresses to immutable trusted implementations and avoid selfdestruct.',
+  },
+  {
+    id: 'SAST-SOL-WEAK-RANDOMNESS',
+    title: 'Solidity Predictable On-Chain Randomness (block.timestamp / blockhash)',
+    severity: 'MEDIUM',
+    cwe: 'CWE-330',
+    pattern: /\bkeccak256\s*\([^;]*(?:block\.timestamp|block\.difficulty|block\.prevrandao|blockhash)/,
+    remediation: 'Use a verifiable randomness oracle (e.g., Chainlink VRF) instead of block variables.',
+  },
+];
+
+const CSHARP_SINKS = [
+  {
+    id: 'SAST-CS-DESERIALIZE',
+    title: 'Unsafe .NET BinaryFormatter / NetDataContractSerializer',
+    severity: 'CRITICAL',
+    cwe: 'CWE-502',
+    pattern: /\b(?:BinaryFormatter|NetDataContractSerializer|SoapFormatter)\b[\s\S]*\.Deserialize\s*\(|\bnew\s+(?:BinaryFormatter|NetDataContractSerializer)\s*\(/,
+    remediation: 'Migrate away from BinaryFormatter to System.Text.Json with strict DTO schemas.',
+  },
+  {
+    id: 'SAST-CS-CMD-INJECTION',
+    title: 'C# OS Command Execution (Process.Start)',
+    severity: 'HIGH',
+    cwe: 'CWE-78',
+    pattern: /\bProcess\.Start\s*\(/,
+    remediation: 'Use ProcessStartInfo with UseShellExecute = false and ArgumentList collection.',
+  },
+  {
+    id: 'SAST-CS-SQLI',
+    title: 'C# Unparameterized SqlCommand Query Concatenation',
+    severity: 'CRITICAL',
+    cwe: 'CWE-89',
+    pattern: /\bnew\s+SqlCommand\s*\(\s*(?:\$"|["'][^"']*\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^"']*["']\s*\+)/i,
+    remediation: 'Use SqlCommand with SqlParameter (@param) bindings.',
+  },
+];
+
+const RUBY_SINKS = [
+  {
+    id: 'SAST-RB-DESERIALIZE',
+    title: 'Unsafe Ruby Deserialization (Marshal.load / YAML.load)',
+    severity: 'CRITICAL',
+    cwe: 'CWE-502',
+    pattern: /\b(?:Marshal\.load|YAML\.load)\s*\(/,
+    remediation: 'Use JSON.parse or YAML.safe_load instead of Marshal.load / unsafe YAML.load.',
+  },
+  {
+    id: 'SAST-RB-XSS',
+    title: 'Rails Unsafe HTML Rendering (.html_safe / raw)',
+    severity: 'HIGH',
+    cwe: 'CWE-79',
+    pattern: /\.html_safe\b|\brender\s+inline\s*:/,
+    remediation: 'Remove .html_safe / render inline: on untrusted data and rely on ERB auto-escaping.',
+  },
+];
+
+function scanTaintFlows(lines, ext, normalized, content) {
+  const findings = [];
+  const isJs = JS_EXTENSIONS.has(ext);
+  const isPy = PY_EXTENSIONS.has(ext);
+  if (!isJs && !isPy) return findings;
+
+  const hasChildProcImport = isJs ? /(?:['"](?:node:)?child_process['"])/.test(content) : false;
+  const tainted = new Map();
+  const sanitizerRe = /\b(?:parseInt|Number|Boolean|encodeURIComponent|escapeHtml|sanitize|basename|int|float|shlex\.quote|markupsafe\.escape)\s*\(/;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const lineNum = i + 1;
+    if (isCommentLine(line, ext) || looksLikeRegexOrRuleSpec(line)) continue;
+
+    // Reset function-local taint on new top-level function boundary
+    if (/^\s*(?:export\s+)?(?:async\s+)?function\s+\w+|^\s*def\s+\w+/.test(line)) {
+      tainted.clear();
+    }
+
+    // Detect taint sources: e.g., const id = req.query.id; OR name = request.args.get(...)
+    if (isJs) {
+      const assign = line.match(/^\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;]+)/);
+      if (assign) {
+        const [, varName, rhs] = assign;
+        if (/\breq\.(?:query|body|params|headers)\b/.test(rhs) && !sanitizerRe.test(rhs)) {
+          tainted.set(varName, { line: lineNum, expr: rhs.trim().slice(0, 60) });
+          continue;
+        }
+        if (sanitizerRe.test(rhs)) {
+          tainted.delete(varName);
+        }
+      }
+      const destruct = line.match(/^\s*(?:const|let|var)\s+\{([^}]+)\}\s*=\s*req\.(?:query|body|params)\b/);
+      if (destruct) {
+        for (const rawField of destruct[1].split(',')) {
+          const cleanVar = rawField.split(':')[0].split('=')[0].trim();
+          if (/^[A-Za-z_$][\w$]*$/.test(cleanVar)) {
+            tainted.set(cleanVar, { line: lineNum, expr: 'req.query/body/params' });
+          }
+        }
+        continue;
+      }
+    } else if (isPy) {
+      const pyAssign = line.match(/^\s*([A-Za-z_]\w*)\s*=\s*(.+)$/);
+      if (pyAssign) {
+        const [, varName, rhs] = pyAssign;
+        if (/\brequest\.(?:args|form|json|values|headers)\b/.test(rhs) && !sanitizerRe.test(rhs)) {
+          tainted.set(varName, { line: lineNum, expr: rhs.trim().slice(0, 60) });
+          continue;
+        }
+        if (sanitizerRe.test(rhs)) {
+          tainted.delete(varName);
+        }
+      }
+    }
+
+    if (tainted.size === 0) continue;
+
+    for (const [varName, src] of tainted.entries()) {
+      const varUse = new RegExp(`\\b${varName.replace(/\$/g, '\\$')}\\b`);
+      if (!varUse.test(line)) continue;
+
+      let sinkMatch = null;
+      if (isJs) {
+        // Avoid duplicating single-line direct req.* findings
+        if (/\breq\.(?:query|body|params)\b/.test(line)) continue;
+        if (new RegExp(`\\.(?:query|execute|raw)\\s*\\([^)]*\\b${varName}\\b`).test(line)) {
+          sinkMatch = { sink: 'SQL query sink', id: 'SAST-TAINT-JS-SQLI', cwe: 'CWE-89', sev: 'CRITICAL' };
+        } else if (hasChildProcImport && new RegExp(`\\bexec(?:Sync)?\\s*\\([^)]*\\b${varName}\\b`).test(line)) {
+          sinkMatch = { sink: 'OS command exec sink', id: 'SAST-TAINT-JS-CMD', cwe: 'CWE-78', sev: 'CRITICAL' };
+        } else if (new RegExp(`\\b(?:eval|new\\s+Function)\\s*\\([^)]*\\b${varName}\\b`).test(line)) {
+          sinkMatch = { sink: 'Dynamic eval sink', id: 'SAST-TAINT-JS-EXEC', cwe: 'CWE-94', sev: 'HIGH' };
+        } else if (new RegExp(`\\bres\\.redirect\\s*\\(\\s*${varName}\\b`).test(line)) {
+          sinkMatch = { sink: 'Express redirect sink', id: 'SAST-TAINT-JS-REDIRECT', cwe: 'CWE-601', sev: 'MEDIUM' };
+        } else if (new RegExp(`\\b(?:fs\\.readFile(?:Sync)?|res\\.sendFile)\\s*\\([^)]*\\b${varName}\\b`).test(line)) {
+          sinkMatch = { sink: 'Filesystem read sink', id: 'SAST-TAINT-JS-PATH', cwe: 'CWE-22', sev: 'HIGH' };
+        }
+      } else if (isPy) {
+        if (/\brequest\.(?:args|form|json|values)\b/.test(line)) continue;
+        if (new RegExp(`\\.(?:execute|raw)\\s*\\([^)]*\\b${varName}\\b`).test(line)) {
+          sinkMatch = { sink: 'Python SQL execute sink', id: 'SAST-TAINT-PY-SQLI', cwe: 'CWE-89', sev: 'CRITICAL' };
+        } else if (new RegExp(`\\bos\\.system\\s*\\([^)]*\\b${varName}\\b|\\bsubprocess\\.\\w+\\([^)]*\\b${varName}\\b[^)]*shell\\s*=\\s*True`).test(line)) {
+          sinkMatch = { sink: 'Python shell command sink', id: 'SAST-TAINT-PY-CMD', cwe: 'CWE-78', sev: 'CRITICAL' };
+        } else if (new RegExp(`\\brender_template_string\\s*\\(\\s*${varName}\\b`).test(line)) {
+          sinkMatch = { sink: 'Jinja SSTI sink', id: 'SAST-TAINT-PY-SSTI', cwe: 'CWE-1336', sev: 'CRITICAL' };
+        }
+      }
+
+      if (sinkMatch) {
+        findings.push(
+          createFinding({
+            id: sinkMatch.id,
+            category: 'SAST Code Security',
+            title: `Tainted Request Variable "${varName}" Flows Into ${sinkMatch.sink}`,
+            severity: sinkMatch.sev,
+            description: `User-controlled input assigned to "${varName}" at line ${src.line} reaches ${sinkMatch.sink} at line ${lineNum} without sanitization.`,
+            evidence: `${normalized}:${src.line}->${lineNum} | ${line.trim().slice(0, 120)}`,
+            remediation: `Validate or sanitize "${varName}" before passing it to ${sinkMatch.sink}.`,
+            cwe: sinkMatch.cwe,
+            owasp: 'A03:2021 Injection',
+            location: `${normalized}:${lineNum}`,
+          }),
+        );
+      }
+    }
+  }
+  return findings;
+}
 
 function isCommentLine(line, ext) {
   const t = line.trim();
@@ -519,8 +705,16 @@ export function scanSourceCode(content, sourcePath) {
           ? JAVA_SINKS
           : PHP_EXTENSIONS.has(ext)
             ? PHP_SINKS
-            : [];
+            : SOLIDITY_EXTENSIONS.has(ext)
+              ? SOLIDITY_SINKS
+              : CSHARP_EXTENSIONS.has(ext)
+                ? CSHARP_SINKS
+                : RUBY_EXTENSIONS.has(ext)
+                  ? RUBY_SINKS
+                  : [];
   if (rules.length === 0) return findings;
+
+  findings.push(...scanTaintFlows(lines, ext, normalized, content));
 
   for (const rule of rules) {
     if (rule.requiresImport && !rule.requiresImport.test(content)) {
@@ -612,6 +806,9 @@ export async function scanSastDirectory(rootDir, options = {}) {
         !GO_EXTENSIONS.has(ext) &&
         !JAVA_EXTENSIONS.has(ext) &&
         !PHP_EXTENSIONS.has(ext) &&
+        !SOLIDITY_EXTENSIONS.has(ext) &&
+        !CSHARP_EXTENSIONS.has(ext) &&
+        !RUBY_EXTENSIONS.has(ext) &&
         !TEMPLATE_EXTENSIONS.has(ext)
       ) {
         continue;

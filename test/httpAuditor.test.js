@@ -46,6 +46,8 @@ test('auditHttp detects CORS reflection, missing headers, insecure cookie, TRACE
     assert.ok(ids.has('HDR-CLICKJACKING'));
     assert.ok(ids.has('HDR-SERVER-VERSION-LEAK'));
     assert.ok(ids.has('HTTP-TRACE-ENABLED'));
+    assert.ok(ids.has('HTTP-CLIENT-UNSAFE-POSTMESSAGE'));
+    assert.ok(ids.has('HTTP-CLIENT-TOKEN-STORAGE'));
     assert.ok(ids.has('SEC-GITHUB-PAT'));
     assert.ok(res.findings.some((f) => f.id.startsWith('COOKIE-NO-HTTPONLY')));
   } finally {

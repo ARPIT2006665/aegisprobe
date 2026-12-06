@@ -34,6 +34,9 @@ jobs:
       - name: Audit repository dependencies
         run: node bin/aegis.js deps . --no-save --fail-on high --no-color
 
+      - name: Generate CycloneDX SBOM self-check
+        run: node bin/aegis.js sbom . --no-save --no-color > /dev/null
+
       - name: Dogfood AegisProbe secret scanner on repository
         run: node bin/aegis.js secrets . --no-save --fail-on high --no-color
 

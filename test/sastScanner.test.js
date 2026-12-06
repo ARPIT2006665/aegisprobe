@@ -160,3 +160,37 @@ test('scanSourceCode detects Go, Java, and PHP SAST sinks', () => {
   assert.ok(phpIds.has('SAST-PHP-DESERIALIZE'));
   assert.ok(phpIds.has('SAST-PHP-SQLI'));
 });
+
+test('scanSourceCode tracks multi-line taint flows and detects Solidity, C#, and Ruby sinks', () => {
+  const taintJs = [
+    "import { exec } from 'node:child_process';",
+    'function runUserAction(req, res, db) {',
+    '  const targetId = req.query.id;',
+    '  const safeNum = parseInt(req.query.num, 10);',
+    '  db.query("SELECT * FROM orders WHERE id = " + targetId);',
+    '  db.query("SELECT * FROM orders WHERE n = " + safeNum);',
+    '  exec(targetId);',
+    '}',
+  ].join('\n');
+  const taintIds = new Set(scanSourceCode(taintJs, 'routes/orders.js').map((f) => f.id));
+  assert.ok(taintIds.has('SAST-TAINT-JS-SQLI'));
+  assert.ok(taintIds.has('SAST-TAINT-JS-CMD'));
+
+  const solCode = [
+    'require(tx.origin == owner);',
+    'impl.delegatecall(data);',
+    'uint r = uint(keccak256(abi.encodePacked(block.timestamp)));',
+  ].join('\n');
+  const solIds = new Set(scanSourceCode(solCode, 'Vault.sol').map((f) => f.id));
+  assert.ok(solIds.has('SAST-SOL-TX-ORIGIN'));
+  assert.ok(solIds.has('SAST-SOL-UNCHECKED-DELEGATECALL'));
+  assert.ok(solIds.has('SAST-SOL-WEAK-RANDOMNESS'));
+
+  const csIds = new Set(scanSourceCode('new BinaryFormatter().Deserialize(s); Process.Start(x);', 'Svc.cs').map((f) => f.id));
+  assert.ok(csIds.has('SAST-CS-DESERIALIZE'));
+  assert.ok(csIds.has('SAST-CS-CMD-INJECTION'));
+
+  const rbIds = new Set(scanSourceCode('YAML.load(payload)\nhtml = rawInput.html_safe', 'app.rb').map((f) => f.id));
+  assert.ok(rbIds.has('SAST-RB-DESERIALIZE'));
+  assert.ok(rbIds.has('SAST-RB-XSS'));
+});

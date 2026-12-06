@@ -80,6 +80,13 @@ test('Dashboard API supports health, practice lab lifecycle, scanning, exports, 
     const depReport = await depRes.json();
     assert.ok(depReport.findings.some((f) => f.id === 'DEP-UNPINNED-BADPKG'));
 
+    const sbomRes = await fetch(`${dashboard.url}/api/scans/${depReport.id}/export?format=sbom`);
+    assert.equal(sbomRes.status, 200);
+    const sbomJson = await sbomRes.json();
+    assert.equal(sbomJson.bomFormat, 'CycloneDX');
+    assert.equal(sbomJson.specVersion, '1.5');
+    assert.ok(sbomJson.components.some((c) => c.name === 'badpkg'));
+
     const sampleRes = await fetch(`${dashboard.url}/api/log-sample`);
     assert.equal(sampleRes.status, 200);
 

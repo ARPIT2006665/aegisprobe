@@ -127,9 +127,33 @@ export function enrichFindingReportFields(finding) {
     }
   }
 
+  let fixSnippet = finding.fixSnippet || '';
+  if (!fixSnippet) {
+    if (id.startsWith('CORS-')) {
+      fixSnippet = "app.use(cors({ origin: (o, cb) => cb(null, ['https://app.example.com'].includes(o)), credentials: true }));";
+    } else if (id.startsWith('HDR-MISSING-CSP') || id.startsWith('HDR-WEAK-CSP') || id.startsWith('HDR-CSP-')) {
+      fixSnippet = `add_header Content-Security-Policy "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" always;`;
+    } else if (id.startsWith('COOKIE-')) {
+      fixSnippet = "res.cookie('session', token, { httpOnly: true, secure: true, sameSite: 'strict' });";
+    } else if (id === 'APPSEC-MISSING-CSRF-TOKEN') {
+      fixSnippet = '<input type="hidden" name="_csrf" value="{{csrfToken}}" />';
+    } else if (id.includes('CMD-INJECTION')) {
+      fixSnippet = "execFile('fixed-tool', [validatedArg], { shell: false });";
+    } else if (id.includes('SQLI')) {
+      fixSnippet = "await db.query('SELECT id, name FROM records WHERE id = $1', [validatedId]);";
+    } else if (id.startsWith('CICD-GHA-')) {
+      fixSnippet = 'on:\n  pull_request:\npermissions:\n  contents: read';
+    } else if (id === 'IAC-TF-PUBLIC-S3') {
+      fixSnippet = 'block_public_acls = true\nblock_public_policy = true\nrestrict_public_buckets = true';
+    } else if (id === 'IAC-DOCKER-ROOT-USER' || id === 'IAC-DOCKER-MISSING-USER') {
+      fixSnippet = 'RUN chown -R appuser:appuser /app\nUSER appuser';
+    }
+  }
+
   return {
     impact,
     stepsToReproduce,
     poc,
+    fixSnippet,
   };
 }

@@ -14,6 +14,7 @@ import { formatJsonReport } from '../reporters/jsonReporter.js';
 import { formatSarifReport } from '../reporters/sarifReporter.js';
 import { formatHtmlReport } from '../reporters/htmlReporter.js';
 import { formatMarkdownReport } from '../reporters/markdownReporter.js';
+import { formatSbomReport } from '../reporters/sbomReporter.js';
 import { startVulnerableTarget } from '../demo/vulnerableTarget.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -195,6 +196,14 @@ export function createDashboardServer(options = {}) {
           res.end(formatMarkdownReport(report));
           return;
         }
+        if (fmt === 'sbom' || fmt === 'cyclonedx') {
+          res.writeHead(200, {
+            'Content-Type': 'application/vnd.cyclonedx+json; charset=utf-8',
+            'Content-Disposition': `attachment; filename="aegisprobe-${report.id.slice(0, 8)}.sbom.json"`,
+          });
+          res.end(formatSbomReport(report));
+          return;
+        }
         res.writeHead(200, {
           'Content-Type': 'application/json; charset=utf-8',
           'Content-Disposition': `attachment; filename="aegisprobe-${report.id.slice(0, 8)}.json"`,
@@ -242,6 +251,7 @@ export function createDashboardServer(options = {}) {
           enablePaths: body.enablePaths !== false,
           enableAppSec: body.enableAppSec !== false,
           enableRules: body.enableRules !== false,
+          enableCrawl: body.enableCrawl !== false,
           enableCt: Boolean(body.enableCt),
           enableRace: Boolean(body.enableRace),
           authHeader: body.authHeader,
@@ -286,6 +296,7 @@ export function createDashboardServer(options = {}) {
           enablePaths: body.enablePaths !== false,
           enableAppSec: body.enableAppSec !== false,
           enableRules: body.enableRules !== false,
+          enableCrawl: body.enableCrawl !== false,
           enableCt: Boolean(body.enableCt),
           enableRace: Boolean(body.enableRace),
           authHeader: body.authHeader,
@@ -340,7 +351,7 @@ export function createDashboardServer(options = {}) {
           id: crypto.randomUUID(),
           type: 'secret-scan',
           tool: 'AegisProbe',
-          version: '2.0.0',
+          version: '3.0.0',
           startedAt,
           completedAt: new Date().toISOString(),
           durationMs: Date.now() - startMs,
@@ -372,17 +383,19 @@ export function createDashboardServer(options = {}) {
           id: crypto.randomUUID(),
           type: 'dep-scan',
           tool: 'AegisProbe',
-          version: '2.0.0',
+          version: '3.0.0',
           startedAt,
           completedAt: new Date().toISOString(),
           durationMs: Date.now() - startMs,
           rootDir: resDeps.rootDir,
+          projectName: resDeps.projectName,
           inspectedFiles: resDeps.inspectedFiles,
           npmDependenciesCount: resDeps.npmDependenciesCount,
           lockPackagesCount: resDeps.lockPackagesCount,
           pythonDependenciesCount: resDeps.pythonDependenciesCount,
           osvStatus: resDeps.osvStatus,
           cveMatches: resDeps.cveMatches,
+          sbomComponents: resDeps.sbomComponents,
           summary,
           findings,
         };
@@ -415,7 +428,7 @@ export function createDashboardServer(options = {}) {
           id: crypto.randomUUID(),
           type: 'log-scan',
           tool: 'AegisProbe',
-          version: '2.0.0',
+          version: '3.0.0',
           startedAt,
           completedAt: new Date().toISOString(),
           durationMs: Date.now() - startMs,
@@ -447,7 +460,7 @@ export function createDashboardServer(options = {}) {
           id: crypto.randomUUID(),
           type: 'sast-scan',
           tool: 'AegisProbe',
-          version: '2.0.0',
+          version: '3.0.0',
           startedAt,
           completedAt: new Date().toISOString(),
           durationMs: Date.now() - startMs,

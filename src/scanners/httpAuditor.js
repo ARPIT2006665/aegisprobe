@@ -860,6 +860,45 @@ export async function auditHttp(target, options = {}) {
         const scriptSecrets = scanText(scriptRes.body, { source: scriptUrl });
         findings.push(...scriptSecrets.findings);
 
+        const pmRe = /(?:window\.)?addEventListener\s*\(\s*['"]message['"]/;
+        const pmMatch = pmRe.exec(scriptRes.body);
+        if (pmMatch) {
+          const handlerSlice = scriptRes.body.slice(pmMatch.index, pmMatch.index + 300);
+          if (!/\.origin\b/.test(handlerSlice)) {
+            findings.push(
+              createFinding({
+                id: 'HTTP-CLIENT-UNSAFE-POSTMESSAGE',
+                category: 'Client-Side Security',
+                title: 'postMessage Listener Missing Origin Validation',
+                severity: 'MEDIUM',
+                cvss: 'CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:C/C:L/I:L/A:N',
+                description: `Client script ${scriptUrl} registers a window "message" listener without checking event.origin.`,
+                evidence: `Script: ${scriptUrl} | addEventListener("message", ...) lacks .origin guard`,
+                remediation: 'Always validate `if (event.origin !== "https://trusted.example") return;` inside message handlers.',
+                cwe: 'CWE-346',
+                location: scriptUrl,
+              }),
+            );
+          }
+        }
+
+        if (/(?:localStorage|sessionStorage)\.setItem\s*\(\s*['"][^'"]*(?:token|jwt|auth|secret|session|api_?key)[^'"]*['"]/i.test(scriptRes.body)) {
+          findings.push(
+            createFinding({
+              id: 'HTTP-CLIENT-TOKEN-STORAGE',
+              category: 'Client-Side Security',
+              title: 'Auth / Session Token Stored in Browser Web Storage',
+              severity: 'LOW',
+              cvss: 'CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N',
+              description: `Client script ${scriptUrl} persists sensitive session/token keys in localStorage or sessionStorage, making them readable by XSS.`,
+              evidence: `Script: ${scriptUrl} | localStorage/sessionStorage.setItem with token/auth key`,
+              remediation: 'Prefer HttpOnly, Secure, SameSite=Strict session cookies over localStorage/sessionStorage for auth tokens.',
+              cwe: 'CWE-922',
+              location: scriptUrl,
+            }),
+          );
+        }
+
         if (DOM_SINK_RE.test(scriptRes.body)) {
           findings.push(
             createFinding({

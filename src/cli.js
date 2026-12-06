@@ -2,9 +2,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { runTargetScan } from './core/orchestrator.js';
-import { calculateSecurityScore, SEVERITY_ORDER, sortFindings } from './core/scoring.js';
+import { calculateSecurityScore, compareScanReports, SEVERITY_ORDER, sortFindings } from './core/scoring.js';
 import { ScanStorage } from './core/storage.js';
 import { getPreCommitHookStatus, installPreCommitHook, uninstallPreCommitHook } from './core/gitHook.js';
+import { sendWebhookAlert } from './core/webhookNotifier.js';
 import { scanDirectory, scanStagedDiff } from './scanners/secretScanner.js';
 import { auditDependencies } from './scanners/depAuditor.js';
 import { analyzeLogFile, analyzeLogText, SAMPLE_ATTACK_LOG } from './scanners/logAnalyzer.js';
@@ -13,19 +14,22 @@ import { formatJsonReport } from './reporters/jsonReporter.js';
 import { formatSarifReport } from './reporters/sarifReporter.js';
 import { formatHtmlReport } from './reporters/htmlReporter.js';
 import { formatMarkdownReport } from './reporters/markdownReporter.js';
+import { formatSbomReport } from './reporters/sbomReporter.js';
 import { formatTerminalReport } from './reporters/terminalReporter.js';
 import { startVulnerableTarget } from './demo/vulnerableTarget.js';
 import { createDashboardServer } from './server/app.js';
 
 function printHelp() {
   console.log(`
-AegisProbe v2.0.0 — Security Posture, SAST/IaC, Threat Intel, Rule Engine & SOC Dashboard
+AegisProbe v3.0.0 — Crawler, Multi-Lang Taint SAST/IaC, Threat Intel, SBOM & SOC Dashboard
 
 Usage:
-  aegis scan <url-or-host> [options]        Run Port, DNS, TLS, HTTP, Path, AppSec & Rules
+  aegis scan <url-or-host> [options]        Run Port, DNS, TLS, HTTP, Path, AppSec, Crawl & Rules
+  aegis monitor <url-or-host> [options]     Run scheduled continuous scans with baseline diff alerts
   aegis secrets [dir] [options]             Scan local repo, staged diff, or git history for leaks
-  aegis sast [dir] [options]                Audit Multi-Lang Code, IaC (Docker/TF/K8s) & CI/CD
-  aegis deps [dir] [options]                Audit dependencies, confusion & KEV/EPSS CVEs
+  aegis sast [dir] [options]                Audit Taint-Flow Code (JS/Py/Go/Java/PHP/Sol/CS/Rb), IaC & CI
+  aegis deps [dir] [options]                Audit dependencies, confusion, KEV/EPSS CVEs & SBOM
+  aegis sbom [dir] [options]                Generate CycloneDX v1.5 JSON SBOM for repository
   aegis logs [file] [options]               Analyze web/SSH/JSON logs for attack signatures
   aegis hook <install|uninstall|status>     Manage Git pre-commit secret guard hook
   aegis dashboard [options]                 Launch interactive SOC Web Dashboard
@@ -39,13 +43,15 @@ Scan Options:
   --no-http            Skip HTTP headers/CORS/cookie inspection
   --no-paths           Skip sensitive endpoint probing
   --no-appsec          Skip Open Redirect, GraphQL, JWT & CSRF probes
+  --no-crawl           Skip auto web crawling & OpenAPI endpoint discovery
   --no-rules           Skip declarative custom rules & ACL override probes
   --ct                 Query crt.sh Certificate Transparency logs for passive subdomains
   --race               Run safe concurrent race-condition probe on coupon/redeem endpoints
   --auth-header <h>    Optional primary auth header (e.g. "Authorization: Bearer ...")
   --alt-auth-header    Optional secondary auth header for differential BOLA checks
   --rules <dir>        Directory containing custom JSON/YAML detection templates
-  --format <fmt>       Output format: table | json | sarif | html | md (default: table)
+  --webhook <url>      Send alert payload to Discord/Slack/JSON webhook on findings
+  --format <fmt>       Output format: table | json | sarif | html | md | sbom (default: table)
   --output <file>      Write report to file path
   --fail-on <sev>      Exit code 2 if findings >= severity (critical|high|medium|low)
   --no-save            Do not persist scan in .aegisprobe/scans/
@@ -123,6 +129,8 @@ function formatByKind(report, format, noColor) {
     case 'md':
     case 'markdown':
       return formatMarkdownReport(report);
+    case 'sbom':
+      return formatSbomReport(report);
     case 'table':
     default:
       return formatTerminalReport(report, { noColor });
@@ -179,6 +187,7 @@ async function handleScan(positional, flags) {
     enablePaths: flags.paths !== false,
     enableAppSec: flags.appsec !== false,
     enableRules: flags.rules !== false,
+    enableCrawl: flags.crawl !== false,
     enableCt: Boolean(flags.ct),
     enableRace: Boolean(flags.race),
     rulesDir: typeof flags.rules === 'string' ? flags.rules : undefined,
@@ -192,6 +201,10 @@ async function handleScan(positional, flags) {
         }
       : undefined,
   });
+
+  if (typeof flags.webhook === 'string' && flags.webhook) {
+    await sendWebhookAlert(flags.webhook, report).catch(() => {});
+  }
 
   return emitAndFinalizeReport(report, flags);
 }
@@ -215,7 +228,7 @@ async function handleSecrets(positional, flags) {
     id: crypto.randomUUID(),
     type: 'secret-scan',
     tool: 'AegisProbe',
-    version: '2.0.0',
+    version: '3.0.0',
     startedAt,
     completedAt: new Date().toISOString(),
     durationMs: Date.now() - startMs,
@@ -245,17 +258,19 @@ async function handleDeps(positional, flags) {
     id: crypto.randomUUID(),
     type: 'dep-scan',
     tool: 'AegisProbe',
-    version: '2.0.0',
+    version: '3.0.0',
     startedAt,
     completedAt: new Date().toISOString(),
     durationMs: Date.now() - startMs,
     rootDir: res.rootDir,
+    projectName: res.projectName,
     inspectedFiles: res.inspectedFiles,
     npmDependenciesCount: res.npmDependenciesCount,
     lockPackagesCount: res.lockPackagesCount,
     pythonDependenciesCount: res.pythonDependenciesCount,
     osvStatus: res.osvStatus,
     cveMatches: res.cveMatches,
+    sbomComponents: res.sbomComponents,
     summary,
     findings,
   };
@@ -284,7 +299,7 @@ async function handleLogs(positional, flags) {
     id: crypto.randomUUID(),
     type: 'log-scan',
     tool: 'AegisProbe',
-    version: '2.0.0',
+    version: '3.0.0',
     startedAt,
     completedAt: new Date().toISOString(),
     durationMs: Date.now() - startMs,
@@ -314,7 +329,7 @@ async function handleSast(positional, flags) {
     id: crypto.randomUUID(),
     type: 'sast-scan',
     tool: 'AegisProbe',
-    version: '2.0.0',
+    version: '3.0.0',
     startedAt,
     completedAt: new Date().toISOString(),
     durationMs: Date.now() - startMs,
@@ -325,6 +340,38 @@ async function handleSast(positional, flags) {
   };
 
   return emitAndFinalizeReport(report, flags);
+}
+
+async function handleMonitor(positional, flags) {
+  const target = positional[0];
+  if (!target) {
+    throw new Error('Missing target. Example: aegis monitor http://127.0.0.1:4100 --interval 30 --max-runs 3');
+  }
+  const intervalSec = Math.max(1, Number(flags.interval || 60));
+  const maxRuns = Math.max(1, Number(flags['max-runs'] || 1));
+  const storage = new ScanStorage();
+  let previousReport = null;
+
+  for (let run = 1; run <= maxRuns; run++) {
+    const report = await runTargetScan(target, {
+      ports: flags.ports === false ? false : flags.ports,
+      enableCt: Boolean(flags.ct),
+      enableRace: Boolean(flags.race),
+    });
+    if (flags.save !== false) await storage.save(report);
+    const diff = previousReport ? compareScanReports(report, previousReport) : null;
+    console.log(
+      `[Monitor ${run}/${maxRuns}] ${report.target.baseUrl} -> Score ${report.summary.score}/100 (${report.summary.grade}), Findings: ${report.findings.length}${diff ? `, New: ${diff.newCount}, Fixed: ${diff.fixedCount}` : ''}`,
+    );
+    if (typeof flags.webhook === 'string' && flags.webhook && (!diff || diff.newCount > 0)) {
+      await sendWebhookAlert(flags.webhook, report, diff).catch(() => {});
+    }
+    previousReport = report;
+    if (run < maxRuns) {
+      await new Promise((r) => setTimeout(r, intervalSec * 1000));
+    }
+  }
+  return 0;
 }
 
 async function handleHook(positional, flags) {
@@ -413,9 +460,11 @@ export async function runCli(argv = process.argv.slice(2)) {
 
   const rest = positional.slice(1);
   if (command === 'scan') return handleScan(rest, flags);
+  if (command === 'monitor') return handleMonitor(rest, flags);
   if (command === 'secrets') return handleSecrets(rest, flags);
   if (command === 'sast') return handleSast(rest, flags);
   if (command === 'deps') return handleDeps(rest, flags);
+  if (command === 'sbom') return handleDeps(rest, { ...flags, format: 'sbom' });
   if (command === 'logs') return handleLogs(rest, flags);
   if (command === 'hook') return handleHook(rest, flags);
   if (command === 'dashboard') return handleDashboard(flags);

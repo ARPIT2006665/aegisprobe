@@ -66,6 +66,7 @@ test('createFinding enriches CVSS v3.1 metadata and safe PoC fields while sortFi
   assert.equal(cors.cvss.version, '3.1');
   assert.ok(cors.cvss.score >= 9.0);
   assert.ok(cors.impact.length > 0);
+  assert.ok(cors.fixSnippet.includes('cors('));
   assert.ok(Array.isArray(cors.stepsToReproduce) && cors.stepsToReproduce.length >= 2);
   assert.ok(cors.poc?.curl?.includes('Origin: https://evil.aegisprobe.invalid'));
 

@@ -97,6 +97,7 @@ function parsePackageLock(lockJson) {
         version: meta.version || '',
         resolved: meta.resolved || '',
         integrity: meta.integrity || '',
+        license: meta.license || '',
         hasInstallScript: Boolean(meta.hasInstallScript),
       });
     }
@@ -760,14 +761,52 @@ export async function auditDependencies(rootDir, options = {}) {
     }
   }
 
+  const copyleftPkgs = lockPackages.filter((p) => /^(?:AGPL|GPL-?2|GPL-?3)/i.test(String(p.license || '')));
+  if (copyleftPkgs.length > 0) {
+    findings.push(
+      createFinding({
+        id: 'DEP-COPYLEFT-LICENSE',
+        category: 'Supply Chain',
+        title: `${copyleftPkgs.length} Copyleft License Package(s) Detected (GPL/AGPL)`,
+        severity: 'INFO',
+        description: 'Strong copyleft licenses (GPL/AGPL) detected in lockfile metadata; review compliance requirements.',
+        evidence: copyleftPkgs.slice(0, 6).map((p) => `${p.name}@${p.version} (${p.license})`).join(', '),
+        remediation: 'Verify license compatibility with project distribution terms.',
+        location: 'package-lock.json',
+      }),
+    );
+  }
+
+  const sbomComponents = [
+    ...lockPackages.map((p) => ({
+      ecosystem: 'npm',
+      name: p.name,
+      version: p.version,
+      integrity: p.integrity,
+      license: p.license,
+    })),
+    ...allNpmDeps.map((d) => ({
+      ecosystem: 'npm',
+      name: d.name,
+      version: cleanVersion(d.spec) || d.spec,
+    })),
+    ...pyDeps.map((d) => ({
+      ecosystem: 'PyPI',
+      name: d.name,
+      version: d.version,
+    })),
+  ];
+
   return {
     rootDir: resolvedRoot,
+    projectName: pkgJson?.name || path.basename(resolvedRoot),
     inspectedFiles,
     npmDependenciesCount: allNpmDeps.length,
     lockPackagesCount: lockPackages.length,
     pythonDependenciesCount: pyDeps.length,
     osvStatus,
     cveMatches,
+    sbomComponents,
     findings,
   };
 }

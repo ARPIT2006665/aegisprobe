@@ -85,6 +85,16 @@ test('CLI logs --demo and deps run cleanly without errors', async () => {
     ]);
     assert.ok(sastMd.includes('# AegisProbe Security Assessment Report'));
     assert.ok(sastMd.includes('SAST-JS-CODE-EXEC'));
+
+    const { stdout: sbomOut } = await execFileAsync(process.execPath, [
+      BIN_PATH,
+      'sbom',
+      ROOT_DIR,
+      '--no-save',
+    ]);
+    const sbomJson = JSON.parse(sbomOut);
+    assert.equal(sbomJson.bomFormat, 'CycloneDX');
+    assert.equal(sbomJson.specVersion, '1.5');
   } finally {
     await fs.rm(tmpSast, { recursive: true, force: true });
   }

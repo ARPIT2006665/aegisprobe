@@ -8,6 +8,7 @@ import { auditHttp } from '../scanners/httpAuditor.js';
 import { probeSensitivePaths } from '../scanners/pathProber.js';
 import { auditDns } from '../scanners/dnsAuditor.js';
 import { probeAppSec } from '../scanners/appSecProber.js';
+import { crawlSite } from '../scanners/webCrawler.js';
 import { runCustomRuleScan } from '../scanners/customRuleEngine.js';
 
 function deduplicateFindings(findings) {
@@ -49,6 +50,7 @@ export async function runTargetScan(rawTarget, options = {}) {
   const enablePaths = options.enablePaths !== false;
   const enableDns = options.enableDns !== false;
   const enableAppSec = options.enableAppSec !== false;
+  const enableCrawl = options.enableCrawl !== false;
   const enableRules = options.enableRules !== false;
 
   const findings = [];
@@ -58,6 +60,7 @@ export async function runTargetScan(rawTarget, options = {}) {
   let pathAudit = null;
   let dnsAudit = null;
   let appSecAudit = null;
+  let crawlAudit = null;
   let ruleAudit = null;
 
   // 1. Port Scan
@@ -156,19 +159,35 @@ export async function runTargetScan(rawTarget, options = {}) {
     findings.push(...appSecAudit.findings);
   }
 
-  // 7. Declarative Custom Rules & Differential Auth/ACL Bypass Probes
+  // 7. Auto Web Crawler & API Endpoint Discovery
+  if (enableCrawl && httpAudit?.reachable) {
+    onProgress({
+      phase: 'crawl',
+      percent: 93,
+      message: `Crawling same-origin routes, OpenAPI specs & JS endpoints on ${effectiveBaseUrl}...`,
+    });
+    crawlAudit = await crawlSite(effectiveBaseUrl, {
+      maxPages: options.maxPages || 10,
+      timeoutMs,
+    });
+  }
+
+  // 8. Declarative Custom Rules & Differential Auth/ACL Bypass Probes
   if (enableRules && (!httpAudit || httpAudit.reachable)) {
     onProgress({
       phase: 'rules',
-      percent: 95,
+      percent: 96,
       message: `Executing declarative security templates & differential ACL probes on ${effectiveBaseUrl}...`,
     });
+    const combinedAuthPaths = Array.from(
+      new Set([...(options.authPaths || []), ...(options.authHeader ? crawlAudit?.apiEndpoints?.slice(0, 10) || [] : [])]),
+    );
     ruleAudit = await runCustomRuleScan(effectiveBaseUrl, {
       timeoutMs,
       rulesDir: options.rulesDir || path.resolve('.aegisprobe', 'rules'),
       authHeader: options.authHeader,
       altAuthHeader: options.altAuthHeader,
-      authPaths: options.authPaths,
+      authPaths: combinedAuthPaths,
     });
     findings.push(...ruleAudit.findings);
   }
@@ -187,7 +206,7 @@ export async function runTargetScan(rawTarget, options = {}) {
     id: crypto.randomUUID(),
     type: 'target-scan',
     tool: 'AegisProbe',
-    version: '2.0.0',
+    version: '3.0.0',
     startedAt,
     completedAt: new Date().toISOString(),
     durationMs,
@@ -251,6 +270,14 @@ export async function runTargetScan(rawTarget, options = {}) {
             openRedirectFound: appSecAudit.openRedirectFound,
             graphqlIntrospection: appSecAudit.graphqlIntrospection,
             jwtInspectedCount: appSecAudit.jwtInspectedCount,
+          }
+        : null,
+      crawler: crawlAudit
+        ? {
+            pagesCrawled: crawlAudit.pagesCrawled,
+            discoveredRoutes: crawlAudit.discoveredRoutes,
+            apiEndpoints: crawlAudit.apiEndpoints,
+            openApiSpecs: crawlAudit.openApiSpecs,
           }
         : null,
       rules: ruleAudit

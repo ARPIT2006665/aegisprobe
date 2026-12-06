@@ -29,9 +29,12 @@ const els = {
   optHttp: document.getElementById('optHttp'),
   optPaths: document.getElementById('optPaths'),
   optAppSec: document.getElementById('optAppSec'),
+  optCrawl: document.getElementById('optCrawl'),
   optRules: document.getElementById('optRules'),
   optCt: document.getElementById('optCt'),
   optRace: document.getElementById('optRace'),
+  authHeaderInput: document.getElementById('authHeaderInput'),
+  altAuthHeaderInput: document.getElementById('altAuthHeaderInput'),
   secretDirInput: document.getElementById('secretDirInput'),
   maxCommitsInput: document.getElementById('maxCommitsInput'),
   optGitHistory: document.getElementById('optGitHistory'),
@@ -71,6 +74,7 @@ const els = {
   exportSarifBtn: document.getElementById('exportSarifBtn'),
   exportHtmlBtn: document.getElementById('exportHtmlBtn'),
   exportMdBtn: document.getElementById('exportMdBtn'),
+  exportSbomBtn: document.getElementById('exportSbomBtn'),
   viewFindingsBtn: document.getElementById('viewFindingsBtn'),
   viewPortsBtn: document.getElementById('viewPortsBtn'),
   viewTelemetryBtn: document.getElementById('viewTelemetryBtn'),
@@ -252,10 +256,15 @@ function renderReport(report) {
     modeStr = `Secret Audit • ${report.filesScanned || 0} files • ${report.commitsScanned || 0} commits`;
   } else if (report.type === 'dep-scan') {
     modeStr = `Supply-Chain Audit • ${(report.inspectedFiles || []).join(', ') || '0 files'} • OSV ${report.osvStatus || 'offline'}`;
+  } else if (report.type === 'sast-scan') {
+    modeStr = `Code, IaC & CI SAST • ${report.filesScanned || 0} files scanned`;
   } else if (report.type === 'log-scan') {
     modeStr = `Mini-SIEM Log Analysis • ${report.linesAnalyzed || 0} lines • ${report.uniqueIps || 0} unique IPs`;
   }
   els.reportMetaLine.textContent = `${modeStr} • Completed ${new Date(report.completedAt || report.startedAt).toLocaleString()}`;
+  if (els.exportSbomBtn) {
+    els.exportSbomBtn.classList.toggle('hidden', report.type !== 'dep-scan');
+  }
 
   els.kpiCritical.textContent = String(summary.counts?.CRITICAL || 0);
   els.kpiHigh.textContent = String(summary.counts?.HIGH || 0);
@@ -341,6 +350,13 @@ function renderFindings() {
       remLine.appendChild(el('strong', '', 'Remediation: '));
       remLine.appendChild(document.createTextNode(f.remediation));
       card.appendChild(remLine);
+    }
+
+    if (f.fixSnippet) {
+      const patchLine = el('div', 'finding-detail');
+      patchLine.appendChild(el('strong', '', 'Suggested Patch: '));
+      patchLine.appendChild(el('code', '', f.fixSnippet));
+      card.appendChild(patchLine);
     }
 
     els.findingsView.appendChild(card);
@@ -515,6 +531,17 @@ function renderTelemetry() {
     grid.appendChild(card);
   }
 
+  if (report.modules.crawler) {
+    const cr = report.modules.crawler;
+    const card = el('div', 'tele-card');
+    card.appendChild(el('h4', '', 'Auto Web Crawler & OpenAPI'));
+    addTelemetryRow(card, 'Pages Crawled', cr.pagesCrawled ?? 0);
+    addTelemetryRow(card, 'Discovered Routes', (cr.discoveredRoutes || []).length);
+    addTelemetryRow(card, 'API Endpoints', (cr.apiEndpoints || []).length);
+    addTelemetryRow(card, 'OpenAPI Specs', (cr.openApiSpecs || []).join(', ') || 'None');
+    grid.appendChild(card);
+  }
+
   els.telemetryView.appendChild(grid);
 }
 
@@ -576,9 +603,12 @@ async function startTargetScan(targetOverride) {
         enableHttp: els.optHttp.checked,
         enablePaths: els.optPaths.checked,
         enableAppSec: els.optAppSec.checked,
+        enableCrawl: els.optCrawl?.checked !== false,
         enableRules: els.optRules?.checked !== false,
         enableCt: Boolean(els.optCt?.checked),
         enableRace: Boolean(els.optRace?.checked),
+        authHeader: els.authHeaderInput?.value.trim() || undefined,
+        altAuthHeader: els.altAuthHeaderInput?.value.trim() || undefined,
       }),
     });
     const reportId = await pollJob(job.jobId);
@@ -787,6 +817,9 @@ els.exportJsonBtn.addEventListener('click', () => downloadExport('json'));
 els.exportSarifBtn.addEventListener('click', () => downloadExport('sarif'));
 els.exportHtmlBtn.addEventListener('click', () => downloadExport('html'));
 els.exportMdBtn.addEventListener('click', () => downloadExport('markdown'));
+if (els.exportSbomBtn) {
+  els.exportSbomBtn.addEventListener('click', () => downloadExport('sbom'));
+}
 
 Promise.all([refreshLabStatus(), refreshHistory()]).then(() => {
   if (state.history.length > 0) {

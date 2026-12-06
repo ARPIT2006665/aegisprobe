@@ -29,6 +29,8 @@ function buildDemoAssets() {
     scriptBody: [
       '// AegisProbe Local Practice Target Client Script',
       `window.__LAB_GH_TOKEN__ = "${syntheticGithubToken}";`,
+      'localStorage.setItem("auth_token", window.__LAB_GH_TOKEN__);',
+      'window.addEventListener("message", function(evt) { console.log(evt.data); });',
       'console.log("Demo app initialized");',
       '//# sourceMappingURL=/app.js.map',
     ].join('\n'),
@@ -180,10 +182,11 @@ export function startVulnerableTarget(options = {}) {
     }
 
     if (reqUrl.pathname === '/.well-known/openid-configuration') {
+      const boundPort = server.address()?.port || port;
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(
         JSON.stringify({
-          issuer: `http://${host}:${port}`,
+          issuer: `http://${host}:${boundPort}`,
           id_token_signing_alg_values_supported: ['RS256', 'HS256', 'none'],
         }),
       );
@@ -199,6 +202,35 @@ export function startVulnerableTarget(options = {}) {
     if (reqUrl.pathname === '/api/coupon/redeem' && req.method === 'POST') {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ redeemed: true, discountApplied: true, note: 'Intentional non-atomic lab endpoint' }));
+      return;
+    }
+
+    if (reqUrl.pathname === '/openapi.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          openapi: '3.0.0',
+          info: { title: 'Demo Lab API', version: '1.0.0' },
+          paths: {
+            '/api/profile/1001': { get: { summary: 'Demo Profile 1001' } },
+            '/api/profile/1002': { get: { summary: 'Demo Profile 1002' } },
+          },
+        }),
+      );
+      return;
+    }
+
+    if (reqUrl.pathname === '/api/profile/1001' || reqUrl.pathname === '/api/profile/1002') {
+      const uid = reqUrl.pathname.endsWith('1002') ? 1002 : 1001;
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ userId: uid, email: `lab-user-${uid}@example.invalid`, role: 'member' }));
+      return;
+    }
+
+    if (reqUrl.pathname === '/sitemap.xml') {
+      const boundPort = server.address()?.port || port;
+      res.writeHead(200, { 'Content-Type': 'application/xml; charset=utf-8' });
+      res.end(`<?xml version="1.0" encoding="UTF-8"?><urlset><url><loc>http://${host}:${boundPort}/</loc></url><url><loc>http://${host}:${boundPort}/login</loc></url></urlset>`);
       return;
     }
 

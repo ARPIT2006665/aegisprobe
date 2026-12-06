@@ -262,10 +262,12 @@ function auditTerraform(lines, content, relPath) {
 function auditContainerOrK8sYaml(lines, content, relPath) {
   const isComposeOrK8s = /\b(?:apiVersion|kind|services)\s*:/.test(content) &&
     /\b(?:image|containers|privileged|hostNetwork|rules|verbs|volumes)\s*:/.test(content);
-  if (!isComposeOrK8s) return [];
+  const isAnsibleOrCfn = /\bAWSTemplateFormatVersion\b/i.test(content) ||
+    /\bhosts\s*:\s*\S+[\s\S]*\btasks\s*:/i.test(content);
+  if (!isComposeOrK8s && !isAnsibleOrCfn) return [];
 
   const findings = [];
-  for (let i = 0; i < lines.length; i++) {
+  for (let i = 0; isComposeOrK8s && i < lines.length; i++) {
     const line = lines[i];
     const lineNum = i + 1;
     if (isCommentOrIgnored(line)) continue;
@@ -363,6 +365,39 @@ function auditContainerOrK8sYaml(lines, content, relPath) {
         evidence: `${relPath}: RBAC verbs=["*"] & resources=["*"]`,
         remediation: 'Grant explicit least-privilege Kubernetes API groups, resources, and verbs.',
         cwe: 'CWE-269',
+        location: relPath,
+      }),
+    );
+  }
+
+  // Ansible & CloudFormation specific checks inside YAML
+  if (/\bhosts\s*:\s*\S+[\s\S]*\btasks\s*:/i.test(content) && /\bbecome\s*:\s*(?:yes|true)\b/i.test(content) && /\bshell\s*:/i.test(content)) {
+    findings.push(
+      createFinding({
+        id: 'IAC-ANSIBLE-BECOME-SHELL',
+        category: 'Cloud & IaC Security',
+        title: 'Ansible Playbook Uses Shell Module With Privilege Escalation',
+        severity: 'MEDIUM',
+        description: 'Combining `become: yes` with raw `shell:` risks privilege escalation via unescaped Jinja variables.',
+        evidence: `${relPath}: become + shell module`,
+        remediation: 'Prefer native Ansible modules or `command:` with explicit argument escaping.',
+        cwe: 'CWE-78',
+        location: relPath,
+      }),
+    );
+  }
+
+  if (/AWSTemplateFormatVersion/i.test(content) && /PublicRead|0\.0\.0\.0\/0/.test(content)) {
+    findings.push(
+      createFinding({
+        id: 'IAC-CFN-PUBLIC-EXPOSURE',
+        category: 'Cloud & IaC Security',
+        title: 'AWS CloudFormation Template Permits Public Exposure',
+        severity: 'HIGH',
+        description: 'CloudFormation template configures PublicRead access or open 0.0.0.0/0 CIDR ingress.',
+        evidence: `${relPath}: PublicRead or 0.0.0.0/0 detected`,
+        remediation: 'Restrict CloudFormation CIDR blocks and enforce private S3 AccessControl.',
+        cwe: 'CWE-284',
         location: relPath,
       }),
     );

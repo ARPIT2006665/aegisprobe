@@ -91,6 +91,18 @@ test('auditIacDirectory scans Kubernetes manifests for privileged pods, docker.s
     assert.ok(ids.has('IAC-K8S-PRIV-ESCALATION'));
     assert.ok(ids.has('IAC-CONTAINER-DOCKER-SOCK'));
     assert.ok(ids.has('IAC-K8S-RBAC-WILDCARD'));
+
+    const ansibleFindings = auditIacContent(
+      'hosts: all\nbecome: yes\ntasks:\n  - shell: echo hi\n',
+      'playbook.yml',
+    );
+    assert.ok(ansibleFindings.some((f) => f.id === 'IAC-ANSIBLE-BECOME-SHELL'));
+
+    const cfnFindings = auditIacContent(
+      'AWSTemplateFormatVersion: "2010-09-09"\nResources:\n  B:\n    Properties:\n      AccessControl: PublicRead\n',
+      'template.yaml',
+    );
+    assert.ok(cfnFindings.some((f) => f.id === 'IAC-CFN-PUBLIC-EXPOSURE'));
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }

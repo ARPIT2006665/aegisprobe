@@ -38,6 +38,7 @@ export function formatHtmlReport(report) {
           ${f.evidence ? `<div class="evidence"><strong>Evidence:</strong> <code>${escapeHtml(f.evidence)}</code></div>` : ''}
           ${f.poc?.curl ? `<div class="evidence"><strong>Verify:</strong> <code>${escapeHtml(f.poc.curl)}</code></div>` : ''}
           ${f.remediation ? `<div class="remediation"><strong>Remediation:</strong> ${escapeHtml(f.remediation)}</div>` : ''}
+          ${f.fixSnippet ? `<div class="evidence"><strong>Patch:</strong> <code>${escapeHtml(f.fixSnippet)}</code></div>` : ''}
         </td>
       </tr>`,
     )
