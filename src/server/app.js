@@ -4,7 +4,8 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runTargetScan } from '../core/orchestrator.js';
-import { calculateSecurityScore, compareScanReports, sortFindings } from '../core/scoring.js';
+import { compareScanReports } from '../core/scoring.js';
+import { buildReport } from '../core/reportBuilder.js';
 import { ScanStorage } from '../core/storage.js';
 import { scanDirectory } from '../scanners/secretScanner.js';
 import { auditDependencies } from '../scanners/depAuditor.js';
@@ -16,6 +17,7 @@ import { formatHtmlReport } from '../reporters/htmlReporter.js';
 import { formatMarkdownReport } from '../reporters/markdownReporter.js';
 import { formatSbomReport } from '../reporters/sbomReporter.js';
 import { startVulnerableTarget } from '../demo/vulnerableTarget.js';
+import { VERSION } from '../version.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -67,6 +69,48 @@ function setSecurityHeaders(res) {
   );
 }
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+/**
+ * Protects the local dashboard API from drive-by websites:
+ *  - DNS rebinding: when bound to loopback, only loopback Host headers are accepted.
+ *  - CSRF: state-changing requests must be JSON (forces a CORS preflight that this server never approves)
+ *    and, if the browser sends an Origin, it must be the dashboard's own origin.
+ * Returns an error message, or null when the request is allowed.
+ */
+function checkRequestOrigin(req, bindHost, bindPort, server) {
+  const actualPort = server.address()?.port ?? bindPort;
+  const hostHeader = String(req.headers.host || '');
+  const hostName = hostHeader.replace(/:\d+$/, '').toLowerCase();
+  if (LOOPBACK_HOSTS.has(bindHost) && !LOOPBACK_HOSTS.has(hostName)) {
+    return 'Forbidden host header.';
+  }
+
+  const method = req.method || 'GET';
+  if (method === 'GET' || method === 'HEAD') return null;
+
+  const origin = req.headers.origin;
+  if (origin && origin !== 'null') {
+    let originUrl;
+    try {
+      originUrl = new URL(origin);
+    } catch {
+      return 'Forbidden origin.';
+    }
+    const originPort = Number(originUrl.port || (originUrl.protocol === 'https:' ? 443 : 80));
+    if (originUrl.host.toLowerCase() !== hostHeader.toLowerCase() || originPort !== actualPort) {
+      return 'Cross-origin requests are not allowed.';
+    }
+  } else if (origin === 'null') {
+    return 'Cross-origin requests are not allowed.';
+  }
+
+  if (method === 'POST' && !/^application\/json(?:\s*;|$)/i.test(String(req.headers['content-type'] || ''))) {
+    return 'POST requests must use Content-Type: application/json.';
+  }
+  return null;
+}
+
 /**
  * Creates and starts the local AegisProbe SOC Web Dashboard server.
  * @param {{ port?: number, host?: string, dataDir?: string }} [options]
@@ -86,12 +130,18 @@ export function createDashboardServer(options = {}) {
       const pathname = reqUrl.pathname;
       const method = req.method || 'GET';
 
+      const guard = checkRequestOrigin(req, host, port, server);
+      if (guard) {
+        sendJson(res, 403, { error: guard });
+        return;
+      }
+
       // Health check
       if (method === 'GET' && pathname === '/api/health') {
         sendJson(res, 200, {
           ok: true,
           tool: 'AegisProbe',
-          version: '3.1.0',
+          version: VERSION,
           demoTarget: demoHandle
             ? { running: true, url: demoHandle.url, port: demoHandle.port }
             : { running: false, url: null, port: null },
@@ -358,23 +408,18 @@ export function createDashboardServer(options = {}) {
           maxCommits: Number.isInteger(body.maxCommits) ? body.maxCommits : 20,
         });
 
-        const findings = sortFindings(resScan.findings);
-        const summary = calculateSecurityScore(findings);
-        const report = {
-          id: crypto.randomUUID(),
+        const report = buildReport({
           type: 'secret-scan',
-          tool: 'AegisProbe',
-          version: '3.1.0',
+          startMs,
           startedAt,
-          completedAt: new Date().toISOString(),
-          durationMs: Date.now() - startMs,
-          rootDir: resScan.rootDir,
-          filesScanned: resScan.filesScanned,
-          skippedFiles: resScan.skippedFiles,
-          commitsScanned: resScan.commitsScanned,
-          summary,
-          findings,
-        };
+          findings: resScan.findings,
+          fields: {
+            rootDir: resScan.rootDir,
+            filesScanned: resScan.filesScanned,
+            skippedFiles: resScan.skippedFiles,
+            commitsScanned: resScan.commitsScanned,
+          },
+        });
         await storage.save(report);
         sendJson(res, 201, report);
         return;
@@ -390,28 +435,23 @@ export function createDashboardServer(options = {}) {
         const resDeps = await auditDependencies(dirPath, {
           online: Boolean(body.online),
         });
-        const findings = sortFindings(resDeps.findings);
-        const summary = calculateSecurityScore(findings);
-        const report = {
-          id: crypto.randomUUID(),
+        const report = buildReport({
           type: 'dep-scan',
-          tool: 'AegisProbe',
-          version: '3.1.0',
+          startMs,
           startedAt,
-          completedAt: new Date().toISOString(),
-          durationMs: Date.now() - startMs,
-          rootDir: resDeps.rootDir,
-          projectName: resDeps.projectName,
-          inspectedFiles: resDeps.inspectedFiles,
-          npmDependenciesCount: resDeps.npmDependenciesCount,
-          lockPackagesCount: resDeps.lockPackagesCount,
-          pythonDependenciesCount: resDeps.pythonDependenciesCount,
-          osvStatus: resDeps.osvStatus,
-          cveMatches: resDeps.cveMatches,
-          sbomComponents: resDeps.sbomComponents,
-          summary,
-          findings,
-        };
+          findings: resDeps.findings,
+          fields: {
+            rootDir: resDeps.rootDir,
+            projectName: resDeps.projectName,
+            inspectedFiles: resDeps.inspectedFiles,
+            npmDependenciesCount: resDeps.npmDependenciesCount,
+            lockPackagesCount: resDeps.lockPackagesCount,
+            pythonDependenciesCount: resDeps.pythonDependenciesCount,
+            osvStatus: resDeps.osvStatus,
+            cveMatches: resDeps.cveMatches,
+            sbomComponents: resDeps.sbomComponents,
+          },
+        });
         await storage.save(report);
         sendJson(res, 201, report);
         return;
@@ -435,23 +475,18 @@ export function createDashboardServer(options = {}) {
           return;
         }
 
-        const findings = sortFindings(resLogs.findings);
-        const summary = calculateSecurityScore(findings);
-        const report = {
-          id: crypto.randomUUID(),
+        const report = buildReport({
           type: 'log-scan',
-          tool: 'AegisProbe',
-          version: '3.1.0',
+          startMs,
           startedAt,
-          completedAt: new Date().toISOString(),
-          durationMs: Date.now() - startMs,
-          rootDir: resLogs.source,
-          linesAnalyzed: resLogs.linesAnalyzed,
-          uniqueIps: resLogs.uniqueIps,
-          topIps: resLogs.topIps,
-          summary,
-          findings,
-        };
+          findings: resLogs.findings,
+          fields: {
+            rootDir: resLogs.source,
+            linesAnalyzed: resLogs.linesAnalyzed,
+            uniqueIps: resLogs.uniqueIps,
+            topIps: resLogs.topIps,
+          },
+        });
         await storage.save(report);
         sendJson(res, 201, report);
         return;
@@ -467,21 +502,16 @@ export function createDashboardServer(options = {}) {
         const resSast = await scanSastDirectory(dirPath, {
           includeTests: Boolean(body.includeTests),
         });
-        const findings = sortFindings(resSast.findings);
-        const summary = calculateSecurityScore(findings);
-        const report = {
-          id: crypto.randomUUID(),
+        const report = buildReport({
           type: 'sast-scan',
-          tool: 'AegisProbe',
-          version: '3.1.0',
+          startMs,
           startedAt,
-          completedAt: new Date().toISOString(),
-          durationMs: Date.now() - startMs,
-          rootDir: resSast.rootDir,
-          filesScanned: resSast.filesScanned,
-          summary,
-          findings,
-        };
+          findings: resSast.findings,
+          fields: {
+            rootDir: resSast.rootDir,
+            filesScanned: resSast.filesScanned,
+          },
+        });
         await storage.save(report);
         sendJson(res, 201, report);
         return;

@@ -8,6 +8,9 @@ export const TOP_SECURITY_PORTS = [
 
 const MAX_PORT_COUNT = 2048;
 
+// RFC 1123 labels (underscore tolerated for real-world service records), max 253 chars, optional trailing dot.
+const HOSTNAME_RE = /^(?=.{1,253}\.?$)[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)*\.?$/i;
+
 /**
  * Normalizes a user-supplied URL, hostname, or host:port into structured target metadata.
  * @param {string} rawTarget
@@ -47,6 +50,11 @@ export function parseTarget(rawTarget) {
   }
 
   const hostname = parsed.hostname.replace(/^\[|\]$/g, '');
+  if (net.isIP(hostname) === 0 && !HOSTNAME_RE.test(hostname)) {
+    throw new Error(
+      `Invalid hostname "${hostname}" in target "${trimmed}". Use a domain (example.com), an IP address, or a full URL (https://example.com).`,
+    );
+  }
   const protocol = parsed.protocol === 'https:' ? 'https:' : 'http:';
   const defaultPort = protocol === 'https:' ? 443 : 80;
   const port = parsed.port ? Number(parsed.port) : defaultPort;

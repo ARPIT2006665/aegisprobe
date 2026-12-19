@@ -82,6 +82,9 @@ const els = {
   viewFindingsBtn: document.getElementById('viewFindingsBtn'),
   viewPortsBtn: document.getElementById('viewPortsBtn'),
   viewTelemetryBtn: document.getElementById('viewTelemetryBtn'),
+  viewBreachBtn: document.getElementById('viewBreachBtn'),
+  breachView: document.getElementById('breachView'),
+  breachCount: document.getElementById('breachCount'),
   findingSearchInput: document.getElementById('findingSearchInput'),
   severityFilter: document.getElementById('severityFilter'),
   findingsView: document.getElementById('findingsView'),
@@ -243,17 +246,20 @@ function renderReport(report) {
   const targetLabel = report.target?.baseUrl || report.rootDir || 'Target';
 
   els.reportTargetTitle.textContent = targetLabel;
-  els.scoreValue.textContent = String(summary.score);
-  els.gradeBadge.textContent = `Grade ${summary.grade}`;
+  const inconclusive = Boolean(summary.inconclusive) || typeof summary.score !== 'number';
+  els.scoreValue.textContent = inconclusive ? 'N/A' : String(summary.score);
+  els.gradeBadge.textContent = inconclusive ? 'Inconclusive' : `Grade ${summary.grade}`;
 
   const circumference = 314;
-  const offset = circumference - (circumference * Math.max(0, Math.min(100, summary.score))) / 100;
-  els.gaugeArc.style.strokeDashoffset = String(offset);
-  els.gaugeArc.style.stroke =
-    summary.score >= 85 ? '#10b981' : summary.score >= 60 ? '#eab308' : '#ff3b5c';
+  const gaugeScore = inconclusive ? 0 : Math.max(0, Math.min(100, summary.score));
+  els.gaugeArc.style.strokeDashoffset = String(circumference - (circumference * gaugeScore) / 100);
+  els.gaugeArc.style.stroke = inconclusive
+    ? '#64748b'
+    : summary.score >= 85 ? '#10b981' : summary.score >= 60 ? '#eab308' : '#ff3b5c';
 
-  els.riskLevelPill.textContent = `${summary.riskLevel} RISK`;
-  els.riskLevelPill.className = `pill sev-bg-${summary.riskLevel === 'MINIMAL' ? 'LOW' : summary.riskLevel}`;
+  els.riskLevelPill.textContent = inconclusive ? 'UNREACHABLE' : `${summary.riskLevel} RISK`;
+  els.riskLevelPill.className = `pill sev-bg-${inconclusive ? 'INFO' : summary.riskLevel === 'MINIMAL' ? 'LOW' : summary.riskLevel}`;
+  if (inconclusive) showError(`Scan inconclusive: ${summary.inconclusiveReason || 'target unreachable'}`);
 
   let modeStr = `Target Posture Scan • ${report.durationMs || 0}ms`;
   if (report.type === 'secret-scan') {
@@ -262,6 +268,8 @@ function renderReport(report) {
     modeStr = `Supply-Chain Audit • ${(report.inspectedFiles || []).join(', ') || '0 files'} • OSV ${report.osvStatus || 'offline'}`;
   } else if (report.type === 'sast-scan') {
     modeStr = `Code, IaC & CI SAST • ${report.filesScanned || 0} files scanned`;
+  } else if (report.type === 'code-audit') {
+    modeStr = `Full Code Audit • ${report.filesScanned || 0} files • ${(report.inspectedFiles || []).join(', ') || 'no manifests'}`;
   } else if (report.type === 'log-scan') {
     modeStr = `Mini-SIEM Log Analysis • ${report.linesAnalyzed || 0} lines • ${report.uniqueIps || 0} unique IPs`;
   }
@@ -282,8 +290,65 @@ function renderReport(report) {
 
   refreshCompareOptions();
   renderFindings();
+  renderBreachPaths();
   renderPorts();
   renderTelemetry();
+}
+
+function renderBreachPaths() {
+  const report = state.activeReport;
+  if (!report || !els.breachView) return;
+  clearNode(els.breachView);
+  const paths = report.attackPaths || [];
+  const plan = report.fixPlan || [];
+  els.breachCount.textContent = String(paths.length);
+
+  const pathsHead = el('h3', 'section-title', `Breach Paths (${paths.length})`);
+  els.breachView.appendChild(pathsHead);
+  els.breachView.appendChild(
+    el('p', 'muted', 'Findings correlated into end-to-end attack chains. Each step is mapped to MITRE ATT&CK; removing any one step breaks the chain.'),
+  );
+  if (paths.length === 0) {
+    els.breachView.appendChild(el('div', 'empty-note', 'No multi-step attack chains were formed by the current findings.'));
+  }
+  for (const ap of paths) {
+    const card = el('div', `finding-card breach-card sev-${ap.severity}`);
+    const head = el('div', 'finding-head');
+    head.appendChild(el('span', `pill sev-bg-${ap.severity}`, ap.severity));
+    head.appendChild(el('strong', 'finding-title', ap.title));
+    card.appendChild(head);
+    const list = el('ol', 'breach-steps');
+    for (const step of ap.steps) {
+      const li = el('li');
+      li.appendChild(el('strong', null, step.label));
+      li.appendChild(el('span', 'tag-chip', step.technique));
+      li.appendChild(el('div', 'muted', `via ${step.findings.map((f) => f.title).join('; ')}`));
+      list.appendChild(li);
+    }
+    card.appendChild(list);
+    card.appendChild(el('div', 'muted', `Impact: ${ap.impact}`));
+    card.appendChild(el('div', 'breach-fix', `Break the chain: ${ap.breakPoint?.advice || ap.breakPoint?.step || ''}`));
+    els.breachView.appendChild(card);
+  }
+
+  els.breachView.appendChild(el('h3', 'section-title', 'Fix-First Plan'));
+  if (plan.length === 0) {
+    els.breachView.appendChild(el('div', 'empty-note', 'Nothing to fix. No actionable findings.'));
+    return;
+  }
+  const ol = el('ol', 'fix-plan');
+  for (const item of plan) {
+    const li = el('li');
+    li.appendChild(el('span', `pill sev-bg-${item.worstSeverity}`, item.worstSeverity));
+    li.appendChild(el('span', 'fix-action', ` ${item.action}`));
+    const gains = [];
+    if (item.breaksAttackPaths.length) gains.push(`breaks ${item.breaksAttackPaths.length} breach path(s)`);
+    if (item.scoreGain > 0) gains.push(`+${item.scoreGain} score`);
+    gains.push(`resolves ${item.resolves.length} finding(s)`);
+    li.appendChild(el('div', 'muted', gains.join(' • ')));
+    ol.appendChild(li);
+  }
+  els.breachView.appendChild(ol);
 }
 
 function renderFindings() {
@@ -590,6 +655,8 @@ function switchSubtab(tab) {
   els.viewFindingsBtn.classList.toggle('active', tab === 'findings');
   els.viewPortsBtn.classList.toggle('active', tab === 'ports');
   els.viewTelemetryBtn.classList.toggle('active', tab === 'telemetry');
+  els.viewBreachBtn.classList.toggle('active', tab === 'breach');
+  els.breachView.classList.toggle('hidden', tab !== 'breach');
   els.findingsView.classList.toggle('hidden', tab !== 'findings');
   els.portsView.classList.toggle('hidden', tab !== 'ports');
   els.telemetryView.classList.toggle('hidden', tab !== 'telemetry');
@@ -812,10 +879,10 @@ els.toggleLabBtn.addEventListener('click', async () => {
   showError('');
   try {
     if (state.labStatus.running) {
-      const res = await apiFetch('/api/demo-target/stop', { method: 'POST' });
+      const res = await apiFetch('/api/demo-target/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
       renderLabStatus(res);
     } else {
-      const res = await apiFetch('/api/demo-target/start', { method: 'POST' });
+      const res = await apiFetch('/api/demo-target/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
       renderLabStatus(res);
       els.targetInput.value = res.url;
       els.portsInput.value = String(res.port);
@@ -837,6 +904,7 @@ els.refreshHistoryBtn.addEventListener('click', () => refreshHistory().catch((e)
 els.viewFindingsBtn.addEventListener('click', () => switchSubtab('findings'));
 els.viewPortsBtn.addEventListener('click', () => switchSubtab('ports'));
 els.viewTelemetryBtn.addEventListener('click', () => switchSubtab('telemetry'));
+els.viewBreachBtn.addEventListener('click', () => switchSubtab('breach'));
 els.findingSearchInput.addEventListener('input', renderFindings);
 els.severityFilter.addEventListener('change', renderFindings);
 if (els.verifiedOnlyCheck) {

@@ -1,6 +1,6 @@
 {
   "name": "aegisprobe",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "description": "Zero-dependency cybersecurity posture scanner, bug bounty triage & scope guard, repository secret & supply-chain auditor, Mini-SIEM log analyzer, and interactive SOC web dashboard.",
   "type": "module",
   "main": "./src/index.js",

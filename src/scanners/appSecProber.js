@@ -42,7 +42,7 @@ function sendPostJson(targetUrl, bodyObj, timeoutMs = 3500) {
           'User-Agent': 'AegisProbe-AppSecProber/1.3',
         },
         timeout: timeoutMs,
-        rejectUnauthorized: false,
+        rejectUnauthorized: false, // aegis-ignore: intentional AppSec probe across targets with invalid/self-signed certs
       },
       (res) => {
         const chunks = [];
@@ -384,6 +384,275 @@ export function auditJwksDocument(jwksJson, location = '/.well-known/jwks.json')
  * @param {string} baseUrl
  * @param {{ timeoutMs?: number, sampleBody?: string, setCookieHeaders?: string[], responseHeaders?: object }} [options]
  */
+const SQL_ERROR_PATTERNS = [
+  /SQL syntax.*MySQL/i,
+  /Warning:\s*mysql_/i,
+  /PostgreSQL.*ERROR/i,
+  /pg_query\(\)|pg_exec\(\)/i,
+  /SQLite3::SQLException|SQLITE_ERROR/i,
+  /ORA-\d{5}/,
+  /Unclosed quotation mark after the character string/i,
+  /ODBC SQL Server Driver|Microsoft OLE DB Provider for SQL Server/i,
+  /PDOException:\s*SQLSTATE\[/i,
+];
+
+const SSRF_DNS_ERROR_RE = /ssrf-canary\.aegisprobe\.invalid.*(?:ENOTFOUND|EAI_AGAIN|getaddrinfo|Could not resolve|UnknownHostException|Name or service not known|urlopen error|Connection refused)|(?:ENOTFOUND|EAI_AGAIN|getaddrinfo|Could not resolve|UnknownHostException|Name or service not known)[^<\n]{0,120}ssrf-canary\.aegisprobe\.invalid/i;
+const URL_PARAM_NAME_RE = /^(?:url|uri|dest|redirect|next|return|returnTo|callback|webhook|feed|proxy|fetch|src|endpoint|target|img|image|avatar|link)$/i;
+const FILE_PARAM_NAME_RE = /^(?:file|path|filepath|template|page|doc|document|include|view|dir|folder|download|filename|asset)$/i;
+const REDIRECT_PARAM_NAME_RE = /^(?:next|redirect|redirect_uri|return|returnTo|url|goto|dest|continue|lang)$/i;
+
+function buildCandidateParamUrls(cleanBase, options) {
+  const urls = new Set();
+  for (const rawUrl of options.parameterizedUrls || []) {
+    try {
+      const u = new URL(rawUrl, cleanBase);
+      if ([...u.searchParams.keys()].length > 0) urls.add(u.toString());
+    } catch {
+      // ignore invalid URL
+    }
+    if (urls.size >= 10) break;
+  }
+
+  if (urls.size === 0) {
+    const fallbackParams = (options.discoveredParams || []).slice(0, 4);
+    if (fallbackParams.length > 0) {
+      for (const p of fallbackParams) {
+        urls.add(`${cleanBase}/?${encodeURIComponent(p)}=test`);
+      }
+    } else {
+      urls.add(`${cleanBase}/?q=test`);
+      urls.add(`${cleanBase}/search?q=test`);
+    }
+  }
+
+  return Array.from(urls).slice(0, 10);
+}
+
+function replaceParamValue(rawUrl, paramName, newValue, rawEncode = false) {
+  const u = new URL(rawUrl);
+  if (rawEncode) {
+    const parts = [];
+    for (const [k, v] of u.searchParams.entries()) {
+      if (k === paramName) parts.push(`${encodeURIComponent(k)}=${newValue}`);
+      else parts.push(`${encodeURIComponent(k)}=${encodeURIComponent(v)}`);
+    }
+    return `${u.origin}${u.pathname}?${parts.join('&')}`;
+  }
+  u.searchParams.set(paramName, newValue);
+  return u.toString();
+}
+
+async function probeInjectionAndInputVectors(cleanBase, options, timeoutMs, findings) {
+  const candidates = buildCandidateParamUrls(cleanBase, options);
+  const baselineCache = new Map();
+
+  const getBaseline = async (urlStr) => {
+    if (baselineCache.has(urlStr)) return baselineCache.get(urlStr);
+    const res = await sendHttpRequest(urlStr, { method: 'GET', timeoutMs }).catch(() => null);
+    baselineCache.set(urlStr, res);
+    return res;
+  };
+
+  let xssFound = false;
+  let sqliFound = false;
+  let sstiFound = false;
+  let crlfFound = false;
+  let lfiFound = false;
+  let ssrfFound = false;
+
+  for (const candUrl of candidates) {
+    let parsed;
+    try {
+      parsed = new URL(candUrl);
+    } catch {
+      continue;
+    }
+    const baseline = await getBaseline(candUrl);
+    if (!baseline || baseline.statusCode === 0) continue;
+    const baseBody = String(baseline.body || '');
+
+    for (const paramName of parsed.searchParams.keys()) {
+      // A. Reflected XSS Canary (strictly HTML responses, unescaped reflection, absent from baseline)
+      if (!xssFound) {
+        const xssCanary = 'aegisxss7"\'><probe';
+        const xssUrl = replaceParamValue(candUrl, paramName, xssCanary);
+        const xssRes = await sendHttpRequest(xssUrl, { method: 'GET', timeoutMs }).catch(() => null);
+        const ct = String(xssRes?.headers?.['content-type'] || '').toLowerCase();
+        const body = String(xssRes?.body || '');
+        if (
+          xssRes &&
+          xssRes.statusCode === 200 &&
+          ct.includes('text/html') &&
+          !baseBody.includes('aegisxss7') &&
+          (body.includes('aegisxss7"\'><probe') || body.includes('aegisxss7<probe') || body.includes('aegisxss7">') || body.includes("aegisxss7'>"))
+        ) {
+          xssFound = true;
+          findings.push(
+            createFinding({
+              id: 'APPSEC-REFLECTED-XSS',
+              category: 'Injection & XSS',
+              title: `Reflected Cross-Site Scripting (XSS) via "${paramName}" Parameter`,
+              severity: 'HIGH',
+              confidence: 'CONFIRMED',
+              verified: true,
+              cvss: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N',
+              description: `HTML response reflected unescaped HTML/attribute delimiters from query parameter "${paramName}".`,
+              evidence: `GET ${xssUrl} -> HTTP 200 (text/html) echoed unescaped canary`,
+              remediation: 'Contextually HTML-encode all untrusted user input and enforce a strict Content-Security-Policy.',
+              cwe: 'CWE-79',
+              owasp: 'A03:2021 Injection',
+              location: xssUrl,
+            }),
+          );
+        }
+      }
+
+      // B. SQL Error Disclosure Probe
+      if (!sqliFound && !SQL_ERROR_PATTERNS.some((re) => re.test(baseBody))) {
+        const sqliUrl = replaceParamValue(candUrl, paramName, "aegis'7\"");
+        const sqliRes = await sendHttpRequest(sqliUrl, { method: 'GET', timeoutMs }).catch(() => null);
+        const sqliBody = String(sqliRes?.body || '');
+        const matchedSqlErr = SQL_ERROR_PATTERNS.find((re) => re.test(sqliBody));
+        if (sqliRes && matchedSqlErr) {
+          sqliFound = true;
+          findings.push(
+            createFinding({
+              id: 'APPSEC-SQL-ERROR-LEAK',
+              category: 'Injection & SQLi',
+              title: `SQL Syntax Error / Potential SQL Injection via "${paramName}"`,
+              severity: 'CRITICAL',
+              confidence: 'CONFIRMED',
+              verified: true,
+              cvss: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H',
+              description: `Injecting quote characters into parameter "${paramName}" triggered a raw database SQL syntax error.`,
+              evidence: `GET ${sqliUrl} -> ${sqliBody.match(matchedSqlErr)?.[0]?.slice(0, 120)}`,
+              remediation: 'Use parameterized prepared statements for all database queries and suppress raw DB errors.',
+              cwe: 'CWE-89',
+              owasp: 'A03:2021 Injection',
+              location: sqliUrl,
+            }),
+          );
+        }
+      }
+
+      // C. Safe Arithmetic SSTI Canary ({{7777*7777}} -> 60481729)
+      if (!sstiFound && !baseBody.includes('60481729')) {
+        for (const tplPayload of ['{{7777*7777}}', '${7777*7777}']) {
+          const sstiUrl = replaceParamValue(candUrl, paramName, tplPayload);
+          const sstiRes = await sendHttpRequest(sstiUrl, { method: 'GET', timeoutMs }).catch(() => null);
+          const sstiBody = String(sstiRes?.body || '');
+          if (sstiRes && sstiRes.statusCode === 200 && sstiBody.includes('60481729') && !sstiBody.includes('7777*7777')) {
+            sstiFound = true;
+            findings.push(
+              createFinding({
+                id: 'APPSEC-SSTI-PROBE',
+                category: 'Injection & Template',
+                title: `Server-Side Template Injection (SSTI) via "${paramName}"`,
+                severity: 'CRITICAL',
+                confidence: 'CONFIRMED',
+                verified: true,
+                cvss: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H',
+                description: `Template expression "${tplPayload}" passed in "${paramName}" was evaluated server-side to "60481729".`,
+                evidence: `GET ${sstiUrl} -> evaluated 7777*7777 = 60481729`,
+                remediation: 'Never pass user-controlled strings into template compilation APIs; render static templates with data context.',
+                cwe: 'CWE-1336',
+                owasp: 'A03:2021 Injection',
+                location: sstiUrl,
+              }),
+            );
+            break;
+          }
+        }
+      }
+
+      // D. CRLF / HTTP Response Header Injection
+      if (!crlfFound && (REDIRECT_PARAM_NAME_RE.test(paramName) || parsed.searchParams.size === 1)) {
+        const crlfUrl = replaceParamValue(candUrl, paramName, 'ok%0d%0aX-Aegis-Crlf:%20yes', true);
+        const crlfRes = await sendHttpRequest(crlfUrl, { method: 'GET', timeoutMs }).catch(() => null);
+        if (crlfRes && String(crlfRes.headers?.['x-aegis-crlf'] || '').trim().toLowerCase() === 'yes') {
+          crlfFound = true;
+          findings.push(
+            createFinding({
+              id: 'APPSEC-CRLF-INJECTION',
+              category: 'Injection & Headers',
+              title: `HTTP Response Splitting / CRLF Injection via "${paramName}"`,
+              severity: 'MEDIUM',
+              confidence: 'CONFIRMED',
+              verified: true,
+              cvss: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N',
+              description: `CR/LF bytes in "${paramName}" injected an arbitrary HTTP response header (X-Aegis-Crlf).`,
+              evidence: `GET ${crlfUrl} -> Response header X-Aegis-Crlf: yes`,
+              remediation: 'Strip CR (\\r) and LF (\\n) characters before reflecting input into HTTP response headers.',
+              cwe: 'CWE-113',
+              owasp: 'A03:2021 Injection',
+              location: crlfUrl,
+            }),
+          );
+        }
+      }
+
+      // E. Path Traversal / LFI Canary (only on file/path-like params or explicitly matched)
+      if (!lfiFound && FILE_PARAM_NAME_RE.test(paramName)) {
+        const lfiUrl = replaceParamValue(candUrl, paramName, '../../../../etc/passwd');
+        const lfiRes = await sendHttpRequest(lfiUrl, { method: 'GET', timeoutMs }).catch(() => null);
+        const lfiBody = String(lfiRes?.body || '');
+        if (
+          lfiRes &&
+          lfiRes.statusCode === 200 &&
+          !/(?:^|\n)root:x?:0:0:[^:]*:[^:]*:/.test(baseBody) &&
+          /(?:^|\n)root:x?:0:0:[^:]*:[^:]*:/.test(lfiBody)
+        ) {
+          lfiFound = true;
+          findings.push(
+            createFinding({
+              id: 'APPSEC-PATH-TRAVERSAL',
+              category: 'Access Control & Filesystem',
+              title: `Path Traversal / Local File Inclusion via "${paramName}"`,
+              severity: 'CRITICAL',
+              confidence: 'CONFIRMED',
+              verified: true,
+              cvss: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N',
+              description: `Traversal sequence in "${paramName}" exposed local system file contents (/etc/passwd signature).`,
+              evidence: `GET ${lfiUrl} -> matched system passwd entry`,
+              remediation: 'Map file identifiers via an allowlist and enforce path.resolve(root, input).startsWith(root + path.sep).',
+              cwe: 'CWE-22',
+              owasp: 'A01:2021 Broken Access Control',
+              location: lfiUrl,
+            }),
+          );
+        }
+      }
+
+      // F. SSRF Server-Side Fetch Canary (only on URL-like params, non-internal invalid hostname)
+      if (!ssrfFound && URL_PARAM_NAME_RE.test(paramName) && !SSRF_DNS_ERROR_RE.test(baseBody)) {
+        const ssrfUrl = replaceParamValue(candUrl, paramName, 'http://ssrf-canary.aegisprobe.invalid/ping');
+        const ssrfRes = await sendHttpRequest(ssrfUrl, { method: 'GET', timeoutMs }).catch(() => null);
+        const ssrfBody = String(ssrfRes?.body || '');
+        if (ssrfRes && SSRF_DNS_ERROR_RE.test(ssrfBody)) {
+          ssrfFound = true;
+          findings.push(
+            createFinding({
+              id: 'APPSEC-SSRF-SIGNAL',
+              category: 'Access Control & SSRF',
+              title: `Server-Side Request Forgery (SSRF) Fetch Signal via "${paramName}"`,
+              severity: 'HIGH',
+              confidence: 'HIGH',
+              verified: true,
+              cvss: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:N/A:N',
+              description: `Server attempted an outbound DNS/HTTP request to the canary URL supplied in "${paramName}".`,
+              evidence: `GET ${ssrfUrl} -> ${ssrfBody.match(SSRF_DNS_ERROR_RE)?.[0]?.slice(0, 120)}`,
+              remediation: 'Validate user-supplied URLs against an explicit domain allowlist and block private/link-local IP ranges.',
+              cwe: 'CWE-918',
+              owasp: 'A10:2021 Server-Side Request Forgery',
+              location: ssrfUrl,
+            }),
+          );
+        }
+      }
+    }
+  }
+}
+
 export async function probeAppSec(baseUrl, options = {}) {
   const timeoutMs = options.timeoutMs || 3500;
   const cleanBase = baseUrl.replace(/\/+$/, '');
@@ -542,7 +811,7 @@ export async function probeAppSec(baseUrl, options = {}) {
               id: 'APPSEC-OPEN-REDIRECT',
               category: 'Access Control',
               title: 'Unvalidated Open Redirect Vulnerability',
-              severity: 'HIGH',
+              severity: 'MEDIUM',
               confidence: 'CONFIRMED',
               verified: true,
               description: `Endpoint redirected externally to "${locUrl.toString()}" based on unvalidated query parameter.`,
@@ -754,6 +1023,9 @@ export async function probeAppSec(baseUrl, options = {}) {
       // ignore
     }
   }
+
+  // 5. Crawl-driven Injection, XSS, SQLi, SSTI, CRLF, LFI & SSRF Canary Probes
+  await probeInjectionAndInputVectors(cleanBase, options, timeoutMs, findings);
 
   return {
     openRedirectFound,

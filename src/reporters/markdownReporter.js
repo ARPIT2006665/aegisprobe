@@ -47,7 +47,11 @@ export function formatMarkdownReport(report, options = {}) {
   lines.push(`- **Tested On:** ${testedDate}`);
   lines.push(`- **Report ID:** \`${safeInline(report.id || 'N/A')}\``);
   lines.push(`- **Duration:** ${report.durationMs || 0}ms`);
-  lines.push(`- **Security Posture:** **${summary.score}/100 (Grade ${summary.grade})** — **${summary.riskLevel} RISK**`);
+  lines.push(
+    summary.inconclusive
+      ? `- **Security Posture:** **N/A — INCONCLUSIVE** (${safeInline(summary.inconclusiveReason)})`
+      : `- **Security Posture:** **${summary.score}/100 (Grade ${summary.grade})** — **${summary.riskLevel} RISK**`,
+  );
   if (bountyOnly || verifiedOnly) {
     const modeTags = [bountyOnly ? 'Bounty/Chainable Leads' : null, verifiedOnly ? 'Verified/High-Confidence Only' : null]
       .filter(Boolean)
@@ -59,10 +63,48 @@ export function formatMarkdownReport(report, options = {}) {
   lines.push('');
   lines.push('| Critical | High | Medium | Low | Info | Total |');
   lines.push('| :---: | :---: | :---: | :---: | :---: | :---: |');
+  // Counts reflect exactly the findings listed in this document (after any triage filter).
+  const shownCounts = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0, INFO: 0 };
+  for (const f of findings) if (f.severity in shownCounts) shownCounts[f.severity] += 1;
   lines.push(
-    `| ${summary.counts?.CRITICAL || 0} | ${summary.counts?.HIGH || 0} | ${summary.counts?.MEDIUM || 0} | ${summary.counts?.LOW || 0} | ${summary.counts?.INFO || 0} | ${findings.length} |`,
+    `| ${shownCounts.CRITICAL} | ${shownCounts.HIGH} | ${shownCounts.MEDIUM} | ${shownCounts.LOW} | ${shownCounts.INFO} | ${findings.length} |`,
   );
   lines.push('');
+
+  const shownIds = new Set(findings.map((f) => f.id));
+  const attackPaths = (report.attackPaths || []).filter((ap) => ap.steps.every((st) => st.findings.some((sf) => shownIds.has(sf.id))));
+  if (attackPaths.length > 0) {
+    lines.push('## Breach Paths (Chained Impact)');
+    lines.push('');
+    lines.push('Individual findings below combine into these end-to-end attack scenarios:');
+    lines.push('');
+    for (const ap of attackPaths) {
+      lines.push(`### [${ap.severity}] ${safeInline(ap.title)}`);
+      lines.push('');
+      ap.steps.forEach((st, idx) => {
+        const via = st.findings.filter((sf) => shownIds.has(sf.id)).map((sf) => safeInline(sf.title)).join('; ');
+        lines.push(`${idx + 1}. **${safeInline(st.label)}** — _${safeInline(st.technique)}_ — via ${via}`);
+      });
+      lines.push('');
+      lines.push(`- **Impact:** ${safeInline(ap.impact)}`);
+      lines.push(`- **Break the chain:** ${safeInline(ap.breakPoint?.advice || ap.breakPoint?.step)}`);
+      lines.push('');
+    }
+  }
+
+  const fixPlan = (report.fixPlan || []).filter((item) => item.resolves.some((r) => shownIds.has(r.id)));
+  if (fixPlan.length > 0) {
+    lines.push('## Fix-First Plan');
+    lines.push('');
+    lines.push('| Order | Fix | Worst Severity | Breach Paths Broken | Findings Resolved | Score Gain |');
+    lines.push('| :---: | --- | :---: | :---: | :---: | :---: |');
+    fixPlan.slice(0, 10).forEach((item, idx) => {
+      lines.push(
+        `| ${idx + 1} | ${safeInline(item.action)} | ${item.worstSeverity} | ${item.breaksAttackPaths.length} | ${item.resolves.length} | +${item.scoreGain} |`,
+      );
+    });
+    lines.push('');
+  }
 
   if (findings.length > 0) {
     lines.push('## Findings Overview');

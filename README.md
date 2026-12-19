@@ -11,6 +11,17 @@ AegisProbe performs real active network, DNS, TLS, HTTP, and AppSec probing alon
 
 ---
 
+## What's New in v3.2 — Breach Path Engine
+
+- **Zero-effort usage:** `aegis https://example.com` (web scan), `aegis .` (full code audit: secrets + SAST/IaC/CI + deps), `aegis access.log` (log analysis). AegisProbe works out what to run.
+- **Breach Paths:** findings are linked into multi-step attack chains (e.g. exposed `.env` + live AWS key leads to cloud takeover), with each step mapped to MITRE ATT&CK and the advice that breaks the chain.
+- **Fix-First Plan:** fixes ranked by how much risk each one removes: breach paths broken, severity resolved and posture-score gain.
+- **Version Intel:** offline matching of Server / X-Powered-By headers and TCP banners against known-exploited versions (e.g. Apache 2.4.49 → CVE-2021-41773, CISA KEV). Every match is flagged as needing verification.
+- **Accuracy guards:** a finding's severity and its CVSS score can no longer disagree (calibrated vectors are labeled), unreachable targets return **N/A (inconclusive, exit 3)** instead of a false A+, filtered reports recompute their counts, and log detections no longer get a CVSS score.
+- **Dashboard hardening:** the local API now blocks cross-origin requests, non-JSON POSTs (CSRF) and DNS-rebinding Host headers.
+
+Exit codes: `0` ok · `1` error · `2` `--fail-on` threshold reached · `3` scan inconclusive.
+
 ## Key Capabilities
 
 - **Async TCP Port & Service Banner Scanner** (`src/scanners/portScanner.js`)

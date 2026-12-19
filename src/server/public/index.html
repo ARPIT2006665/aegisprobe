@@ -255,6 +255,7 @@
             <div class="details-toolbar">
               <div class="subtabs">
                 <button id="viewFindingsBtn" class="subtab active" type="button">Findings</button>
+                <button id="viewBreachBtn" class="subtab" type="button">Breach Paths &amp; Fix Plan <span id="breachCount" class="count-chip">0</span></button>
                 <button id="viewPortsBtn" class="subtab" type="button">Ports &amp; Network</button>
                 <button id="viewTelemetryBtn" class="subtab" type="button">Posture &amp; Telemetry</button>
               </div>
@@ -274,6 +275,7 @@
             </div>
 
             <div id="findingsView" class="findings-list"></div>
+            <div id="breachView" class="breach-view hidden"></div>
             <div id="portsView" class="ports-view hidden"></div>
             <div id="telemetryView" class="telemetry-view hidden"></div>
           </section>

@@ -36,7 +36,7 @@ function severityColor(sev) {
  * @param {{ noColor?: boolean }} [options]
  */
 export function formatTerminalReport(report, options = {}) {
-  const useColor = !options.noColor && process.stdout.isTTY;
+  const useColor = !options.noColor && !process.env.NO_COLOR && process.stdout.isTTY;
   const lines = [];
   const summary = report.summary || { score: 0, grade: 'N/A', riskLevel: 'UNKNOWN', counts: {} };
   const targetLabel = report.target?.baseUrl || report.rootDir || 'Target';
@@ -46,10 +46,18 @@ export function formatTerminalReport(report, options = {}) {
   lines.push(colorize(`  AEGISPROBE SECURITY REPORT  |  ${targetLabel}`, ANSI.bold, useColor));
   lines.push(colorize('====================================================================', ANSI.cyan, useColor));
 
-  const scoreColor = summary.score >= 85 ? ANSI.green : summary.score >= 60 ? ANSI.yellow : ANSI.red;
-  lines.push(
-    `  Score: ${colorize(`${summary.score}/100 (Grade ${summary.grade})`, scoreColor, useColor)}  |  Risk: ${colorize(summary.riskLevel, scoreColor, useColor)}  |  Duration: ${report.durationMs || 0}ms`,
-  );
+  if (summary.inconclusive) {
+    lines.push(
+      `  Score: ${colorize('N/A (INCONCLUSIVE)', ANSI.yellow, useColor)}  |  Risk: ${colorize('UNKNOWN', ANSI.yellow, useColor)}  |  Duration: ${report.durationMs || 0}ms`,
+    );
+    lines.push(colorize(`  ! ${summary.inconclusiveReason}`, ANSI.yellow, useColor));
+    lines.push(colorize('  ! No score is given: an unreachable target is not evidence of good security.', ANSI.yellow, useColor));
+  } else {
+    const scoreColor = summary.score >= 85 ? ANSI.green : summary.score >= 60 ? ANSI.yellow : ANSI.red;
+    lines.push(
+      `  Score: ${colorize(`${summary.score}/100 (Grade ${summary.grade})`, scoreColor, useColor)}  |  Risk: ${colorize(summary.riskLevel, scoreColor, useColor)}  |  Duration: ${report.durationMs || 0}ms`,
+    );
+  }
   lines.push(
     `  Counts -> CRITICAL: ${summary.counts?.CRITICAL || 0}  HIGH: ${summary.counts?.HIGH || 0}  MEDIUM: ${summary.counts?.MEDIUM || 0}  LOW: ${summary.counts?.LOW || 0}  INFO: ${summary.counts?.INFO || 0}`,
   );
@@ -66,6 +74,10 @@ export function formatTerminalReport(report, options = {}) {
   } else if (report.type === 'dep-scan') {
     lines.push(
       `  Manifests: ${(report.inspectedFiles || []).join(', ') || 'None'}  |  npm: ${report.npmDependenciesCount || 0}  |  Lockfile: ${report.lockPackagesCount || 0}  |  OSV: ${report.osvStatus || 'offline'}`,
+    );
+  } else if (report.type === 'code-audit') {
+    lines.push(
+      `  Files Scanned: ${report.filesScanned || 0}  |  Manifests: ${(report.inspectedFiles || []).join(', ') || 'None'}  |  OSV: ${report.osvStatus || 'offline'}`,
     );
   } else if (report.type === 'log-scan') {
     lines.push(
@@ -97,6 +109,37 @@ export function formatTerminalReport(report, options = {}) {
     }
   }
 
+  const attackPaths = report.attackPaths || [];
+  if (attackPaths.length > 0) {
+    lines.push('');
+    lines.push(colorize(`  Breach Paths (${attackPaths.length}) - how these findings chain into a real attack:`, ANSI.bold, useColor));
+    for (const ap of attackPaths) {
+      lines.push(`  ${colorize(`[${ap.severity}]`, severityColor(ap.severity), useColor)} ${colorize(ap.title, ANSI.bold, useColor)}`);
+      ap.steps.forEach((step, idx) => {
+        const sample = step.findings.slice(0, 2).map((f) => f.title).join('; ');
+        const more = step.findings.length > 2 ? ` (+${step.findings.length - 2} more)` : '';
+        lines.push(`      ${idx + 1}. ${step.label}  ${colorize(`[${step.technique}]`, ANSI.gray, useColor)}`);
+        lines.push(colorize(`         via: ${sample}${more}`, ANSI.dim, useColor));
+      });
+      lines.push(`      Impact      : ${ap.impact}`);
+      lines.push(`      Break it    : ${ap.breakPoint.step}`);
+    }
+  }
+
+  const fixPlan = report.fixPlan || [];
+  if (fixPlan.length > 0) {
+    lines.push('');
+    lines.push(colorize('  Fix-First Plan - do these in order for the biggest risk reduction:', ANSI.bold, useColor));
+    for (const item of fixPlan.slice(0, 5)) {
+      const gains = [];
+      if (item.breaksAttackPaths.length) gains.push(`breaks ${item.breaksAttackPaths.length} breach path(s)`);
+      if (item.scoreGain > 0) gains.push(`+${item.scoreGain} score`);
+      gains.push(`resolves ${item.resolves.length} finding(s)`);
+      lines.push(`   ${item.rank}. ${colorize(`[${item.worstSeverity}]`, severityColor(item.worstSeverity), useColor)} ${item.action}`);
+      lines.push(colorize(`      -> ${gains.join(', ')}`, ANSI.green, useColor));
+    }
+  }
+
   const findings = report.findings || [];
   lines.push('');
   lines.push(colorize(`  Findings (${findings.length}):`, ANSI.bold, useColor));
@@ -106,7 +149,7 @@ export function formatTerminalReport(report, options = {}) {
   } else {
     for (const f of findings) {
       const badge = colorize(`[${f.severity}]`, severityColor(f.severity), useColor);
-      const cvssStr = f.cvss ? ` [CVSS ${f.cvss.score.toFixed(1)}]` : '';
+      const cvssStr = f.cvss ? ` [CVSS ${f.cvss.score.toFixed(1)}${f.cvss.source === 'calibrated' ? '*' : ''}]` : '';
       const confLabel = f.confidence ? ` [${f.confidence === 'CONFIRMED' ? 'CONFIRMED' : f.confidence === 'HIGH' ? 'HIGH CONF' : 'VERIFY'}]` : '';
       lines.push(`  ${badge}${confLabel}${cvssStr} ${colorize(f.title, ANSI.bold, useColor)} (${f.category})`);
       if (f.location) lines.push(`      Location    : ${f.location}`);

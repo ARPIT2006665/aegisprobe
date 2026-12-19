@@ -23,7 +23,7 @@ test('Dashboard API supports health, practice lab lifecycle, scanning, exports, 
     assert.ok(htmlText.includes('AegisProbe'));
 
     // 2. Start demo target via API
-    const labStart = await fetch(`${dashboard.url}/api/demo-target/start`, { method: 'POST' });
+    const labStart = await fetch(`${dashboard.url}/api/demo-target/start`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     assert.equal(labStart.status, 200);
     const labInfo = await labStart.json();
     assert.equal(labInfo.running, true);
@@ -142,7 +142,7 @@ test('Dashboard API supports health, practice lab lifecycle, scanning, exports, 
     assert.equal(delRes.status, 200);
 
     // 8. Stop demo target
-    const labStop = await fetch(`${dashboard.url}/api/demo-target/stop`, { method: 'POST' });
+    const labStop = await fetch(`${dashboard.url}/api/demo-target/stop`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     const labStopped = await labStop.json();
     assert.equal(labStopped.running, false);
   } finally {

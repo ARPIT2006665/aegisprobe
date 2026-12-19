@@ -118,6 +118,54 @@ const JS_SINKS = [
     pattern: /\.(?:innerHTML|outerHTML)\s*\+?=\s*(?!['"`][^'"`]*['"`]\s*;?$)|\.insertAdjacentHTML\s*\([^,]+,\s*(?!['"][^'"]*['"]\s*\))|\bdocument\.(?:write|writeln)\s*\(/,
     remediation: 'Prefer textContent/createElement or sanitize HTML fragments with DOMPurify before DOM insertion.',
   },
+  {
+    id: 'SAST-JS-TLS-BYPASS',
+    title: 'TLS Certificate Verification Disabled (rejectUnauthorized / NODE_TLS)',
+    severity: 'HIGH',
+    cwe: 'CWE-295',
+    pattern: /NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]0['"]|\brejectUnauthorized\s*:\s*false\b/,
+    remediation: 'Keep TLS certificate verification enabled in production; configure custom CA trust stores instead.',
+  },
+  {
+    id: 'SAST-JS-XXE',
+    title: 'XML External Entity (XXE) Processing Enabled (noent: true)',
+    severity: 'HIGH',
+    cwe: 'CWE-611',
+    pattern: /\blibxmljs\.parseXml(?:String)?\s*\([^)]*noent\s*:\s*true/,
+    remediation: 'Disable external entity expansion (noent: false) when parsing untrusted XML.',
+  },
+  {
+    id: 'SAST-JS-JWT-NO-VERIFY',
+    title: 'Unverified JWT Decode or Algorithm "none" Allowed',
+    severity: 'HIGH',
+    cwe: 'CWE-347',
+    pattern: /\bjwt\.decode\s*\(|\bjwt\.verify\s*\([^)]*algorithms\s*:\s*\[[^\]]*['"]none['"]/i,
+    remediation: 'Always use jwt.verify() with an explicit asymmetric/strong HMAC algorithms allowlist (never "none").',
+  },
+  {
+    id: 'SAST-JS-WEAK-CRYPTO',
+    title: 'Weak or Deprecated Cryptographic Primitive (createCipher / MD5 / SHA1)',
+    severity: 'MEDIUM',
+    cwe: 'CWE-327',
+    pattern: /\bcrypto\.createCipher\s*\(|\bcrypto\.createHash\s*\(\s*['"](?:md5|sha1)['"]\s*\)/,
+    remediation: 'Use createCipheriv with AES-256-GCM and SHA-256/SHA-512 (or Argon2/scrypt/bcrypt for passwords).',
+  },
+  {
+    id: 'SAST-JS-SSTI',
+    title: 'Server-Side Template Injection Risk With Request Input',
+    severity: 'CRITICAL',
+    cwe: 'CWE-1336',
+    pattern: /\b(?:ejs|pug|jade|nunjucks|handlebars|mustache)\.(?:render|renderString|compile)\s*\([^)]*(?:req\.(?:body|query|params)|`[^`]*\$\{req\.)/,
+    remediation: 'Compile static template files and pass untrusted data strictly as template context variables.',
+  },
+  {
+    id: 'SAST-JS-REDOS',
+    title: 'Dynamic RegExp Constructed From Request Input (ReDoS Risk)',
+    severity: 'MEDIUM',
+    cwe: 'CWE-1333',
+    pattern: /\bnew\s+RegExp\s*\(\s*(?:req\.(?:query|body|params)|`[^`]*\$\{req\.)/,
+    remediation: 'Escape regex metacharacters or avoid constructing RegExp patterns from untrusted input.',
+  },
 ];
 
 const PY_SINKS = [
@@ -180,6 +228,46 @@ const PY_SINKS = [
     pattern: /^\s*@csrf_exempt\b/,
     remediation: 'Remove @csrf_exempt on browser-reachable state-changing endpoints or require bearer token auth.',
   },
+  {
+    id: 'SAST-PY-SSRF',
+    title: 'Python Potential SSRF Using Flask/Django Request Input',
+    severity: 'HIGH',
+    cwe: 'CWE-918',
+    pattern: /\brequests\.(?:get|post|put|delete|head|request)\s*\([^)]*request\.(?:args|form|json|values)/,
+    remediation: 'Validate target URLs against an explicit host allowlist and block loopback/private IP ranges.',
+  },
+  {
+    id: 'SAST-PY-PATH-TRAVERSAL',
+    title: 'Python File Access Using Untrusted Request Parameter',
+    severity: 'HIGH',
+    cwe: 'CWE-22',
+    pattern: /\b(?:open|send_file|send_from_directory)\s*\([^)]*request\.(?:args|form|json|values)/,
+    remediation: 'Use werkzeug.utils.secure_filename() and verify resolved paths stay inside an allowed root directory.',
+  },
+  {
+    id: 'SAST-PY-XXE',
+    title: 'Python Unsafe XML Parser Vulnerable to XXE / Billion Laughs',
+    severity: 'HIGH',
+    cwe: 'CWE-611',
+    pattern: /\b(?:xml\.etree\.ElementTree|ET|lxml\.etree|minidom|pulldom)\.(?:parse|fromstring)\s*\(/,
+    remediation: 'Use defusedxml instead of standard-library xml.etree/minidom/lxml defaults for untrusted XML.',
+  },
+  {
+    id: 'SAST-PY-TLS-BYPASS',
+    title: 'Python TLS Certificate Verification Disabled (verify=False)',
+    severity: 'HIGH',
+    cwe: 'CWE-295',
+    pattern: /\brequests\.\w+\s*\([^\n]*\bverify\s*=\s*False\b|\bssl\._create_unverified_context\b/,
+    remediation: 'Enable TLS certificate validation (verify=True) and pass a trusted CA bundle when needed.',
+  },
+  {
+    id: 'SAST-PY-WEAK-HASH',
+    title: 'Weak Cryptographic Hash Function (MD5 / SHA1)',
+    severity: 'MEDIUM',
+    cwe: 'CWE-327',
+    pattern: /\bhashlib\.(?:md5|sha1)\s*\(/,
+    remediation: 'Use SHA-256/SHA-512 for integrity checks and Argon2/bcrypt/scrypt for password hashing.',
+  },
 ];
 
 const GO_SINKS = [
@@ -206,6 +294,30 @@ const GO_SINKS = [
     cwe: 'CWE-79',
     pattern: /\btemplate\.HTML\s*\(/,
     remediation: 'Avoid casting untrusted strings to template.HTML; let html/template apply contextual escaping.',
+  },
+  {
+    id: 'SAST-GO-TLS-BYPASS',
+    title: 'Go TLS Certificate Verification Disabled (InsecureSkipVerify: true)',
+    severity: 'HIGH',
+    cwe: 'CWE-295',
+    pattern: /\bInsecureSkipVerify\s*:\s*true\b/,
+    remediation: 'Remove InsecureSkipVerify: true and configure tls.Config.RootCAs with trusted certificates.',
+  },
+  {
+    id: 'SAST-GO-SSRF',
+    title: 'Go Potential SSRF via Unvalidated HTTP Request Target',
+    severity: 'HIGH',
+    cwe: 'CWE-918',
+    pattern: /\bhttp\.(?:Get|Post|NewRequest)\s*\([^)]*(?:r\.URL\.Query|r\.FormValue|fmt\.Sprintf)/,
+    remediation: 'Validate target URL schemes and hostnames against an allowlist and block private/metadata IPs.',
+  },
+  {
+    id: 'SAST-GO-PATH-TRAVERSAL',
+    title: 'Go Filesystem Read Using Untrusted Request Input',
+    severity: 'HIGH',
+    cwe: 'CWE-22',
+    pattern: /\b(?:os\.Open|os\.ReadFile|ioutil\.ReadFile)\s*\([^)]*(?:r\.URL\.Query|r\.FormValue)/,
+    remediation: 'Clean paths with filepath.Base() and verify filepath.Clean stays within an expected root directory.',
   },
 ];
 
@@ -234,6 +346,30 @@ const JAVA_SINKS = [
     pattern: /\.(?:executeQuery|executeUpdate|execute)\s*\(\s*["'][^"']*\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^"']*["']\s*\+/i,
     remediation: 'Use PreparedStatement with bound ? parameters instead of concatenated Statement strings.',
   },
+  {
+    id: 'SAST-JAVA-XXE',
+    title: 'Java XML Parser Potential XXE Risk (DocumentBuilderFactory / SAXParserFactory)',
+    severity: 'HIGH',
+    cwe: 'CWE-611',
+    pattern: /\b(?:DocumentBuilderFactory|SAXParserFactory)\.newInstance\s*\(/,
+    remediation: 'Enable http://apache.org/xml/features/disallow-doctype-decl on XML factories before parsing.',
+  },
+  {
+    id: 'SAST-JAVA-TLS-BYPASS',
+    title: 'Java Hostname / Certificate Verification Bypass',
+    severity: 'HIGH',
+    cwe: 'CWE-295',
+    pattern: /\b(?:ALLOW_ALL_HOSTNAME_VERIFIER|NoopHostnameVerifier)\b/,
+    remediation: 'Use standard TLS hostname and certificate validation instead of NoopHostnameVerifier.',
+  },
+  {
+    id: 'SAST-JAVA-SSRF',
+    title: 'Java Potential SSRF via Request-Controlled URL',
+    severity: 'HIGH',
+    cwe: 'CWE-918',
+    pattern: /\bnew\s+URL\s*\([^)]*request\.getParameter\s*\(/,
+    remediation: 'Validate URL hostnames and resolved IPs against an explicit allowlist prior to opening connections.',
+  },
 ];
 
 const PHP_SINKS = [
@@ -260,6 +396,30 @@ const PHP_SINKS = [
     cwe: 'CWE-89',
     pattern: /\b(?:mysqli_query|mysql_query|pg_query)\s*\([^;]*\$_(?:GET|POST|REQUEST|COOKIE)\b/i,
     remediation: 'Use PDO or mysqli prepared statements with parameter binding.',
+  },
+  {
+    id: 'SAST-PHP-LFI',
+    title: 'PHP Local/Remote File Inclusion Using Superglobal',
+    severity: 'CRITICAL',
+    cwe: 'CWE-98',
+    pattern: /\b(?:include|include_once|require|require_once)\s*\(?\s*\$_(?:GET|POST|REQUEST|COOKIE)\b/,
+    remediation: 'Never include user-controlled paths; map page identifiers through a strict static allowlist.',
+  },
+  {
+    id: 'SAST-PHP-XSS',
+    title: 'PHP Unescaped Superglobal Output (XSS)',
+    severity: 'HIGH',
+    cwe: 'CWE-79',
+    pattern: /\b(?:echo|print)\s+[^;]*\$_(?:GET|POST|REQUEST|COOKIE)\b/,
+    remediation: 'Wrap output in htmlspecialchars($val, ENT_QUOTES, "UTF-8").',
+  },
+  {
+    id: 'SAST-PHP-SSRF',
+    title: 'PHP Potential SSRF via Superglobal URL Fetch',
+    severity: 'HIGH',
+    cwe: 'CWE-918',
+    pattern: /\b(?:file_get_contents|curl_init)\s*\(\s*\$_(?:GET|POST|REQUEST)\b/,
+    remediation: 'Validate URL scheme/host against an allowlist and block internal/private IP addresses.',
   },
 ];
 
@@ -288,6 +448,14 @@ const SOLIDITY_SINKS = [
     pattern: /\bkeccak256\s*\([^;]*(?:block\.timestamp|block\.difficulty|block\.prevrandao|blockhash)/,
     remediation: 'Use a verifiable randomness oracle (e.g., Chainlink VRF) instead of block variables.',
   },
+  {
+    id: 'SAST-SOL-LOW-LEVEL-CALL',
+    title: 'Solidity Low-Level .call{value:} Ether Transfer (Review Reentrancy)',
+    severity: 'HIGH',
+    cwe: 'CWE-841',
+    pattern: /\.call\s*\{\s*value\s*:/,
+    remediation: 'Follow Checks-Effects-Interactions (update balances before external call) and apply ReentrancyGuard.',
+  },
 ];
 
 const CSHARP_SINKS = [
@@ -315,6 +483,22 @@ const CSHARP_SINKS = [
     pattern: /\bnew\s+SqlCommand\s*\(\s*(?:\$"|["'][^"']*\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^"']*["']\s*\+)/i,
     remediation: 'Use SqlCommand with SqlParameter (@param) bindings.',
   },
+  {
+    id: 'SAST-CS-XXE',
+    title: 'C# Unsafe XML DTD Processing / XmlTextReader XXE Risk',
+    severity: 'HIGH',
+    cwe: 'CWE-611',
+    pattern: /\b(?:XmlTextReader|DtdProcessing\.Parse)\b/,
+    remediation: 'Use XmlReader with XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit }.',
+  },
+  {
+    id: 'SAST-CS-TLS-BYPASS',
+    title: 'C# TLS Certificate Validation Bypass Callback',
+    severity: 'HIGH',
+    cwe: 'CWE-295',
+    pattern: /ServerCertificateValidationCallback\s*\+?=.*=>\s*true\b/,
+    remediation: 'Never unconditionally return true from ServerCertificateValidationCallback.',
+  },
 ];
 
 const RUBY_SINKS = [
@@ -333,6 +517,22 @@ const RUBY_SINKS = [
     cwe: 'CWE-79',
     pattern: /\.html_safe\b|\brender\s+inline\s*:/,
     remediation: 'Remove .html_safe / render inline: on untrusted data and rely on ERB auto-escaping.',
+  },
+  {
+    id: 'SAST-RB-CMD-INJECTION',
+    title: 'Ruby OS Command Injection With User/Interpolated Input',
+    severity: 'CRITICAL',
+    cwe: 'CWE-78',
+    pattern: /\b(?:system|exec)\s*\([^)]*(?:params\[|#\{)/,
+    remediation: 'Pass executable and arguments separately: system("cmd", arg1, arg2).',
+  },
+  {
+    id: 'SAST-RB-MASS-ASSIGNMENT',
+    title: 'Rails Unrestricted Mass Assignment (.permit!)',
+    severity: 'HIGH',
+    cwe: 'CWE-915',
+    pattern: /\.permit!/,
+    remediation: 'Explicitly allowlist permitted parameter attributes using params.require(...).permit(:field1, :field2).',
   },
 ];
 
@@ -401,7 +601,8 @@ function scanTaintFlows(lines, codeMask, ext, normalized, content) {
       tainted.clear();
     }
 
-    // Detect taint sources: e.g., const id = req.query.id; OR name = request.args.get(...)
+    // Detect taint sources + 1-hop taint propagation (e.g., const q = `SELECT ... ${taintedId}`)
+    let assignedVarThisLine = null;
     if (isJs) {
       const assign = line.match(/^\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;]+)/);
       if (assign) {
@@ -412,6 +613,12 @@ function scanTaintFlows(lines, codeMask, ext, normalized, content) {
         }
         if (sanitizerRe.test(rhs)) {
           tainted.delete(varName);
+        } else {
+          const propagatedFrom = Array.from(tainted.entries()).find(([tv]) => new RegExp(`\\b${tv.replace(/\$/g, '\\$')}\\b`).test(rhs));
+          if (propagatedFrom) {
+            tainted.set(varName, { line: propagatedFrom[1].line, expr: `${propagatedFrom[0]} -> ${varName}` });
+            assignedVarThisLine = varName;
+          }
         }
       }
       const destruct = line.match(/^\s*(?:const|let|var)\s+\{([^}]+)\}\s*=\s*req\.(?:query|body|params)\b/);
@@ -434,6 +641,12 @@ function scanTaintFlows(lines, codeMask, ext, normalized, content) {
         }
         if (sanitizerRe.test(rhs)) {
           tainted.delete(varName);
+        } else {
+          const propagatedFrom = Array.from(tainted.entries()).find(([tv]) => new RegExp(`\\b${tv}\\b`).test(rhs));
+          if (propagatedFrom) {
+            tainted.set(varName, { line: propagatedFrom[1].line, expr: `${propagatedFrom[0]} -> ${varName}` });
+            assignedVarThisLine = varName;
+          }
         }
       }
     }
@@ -441,6 +654,7 @@ function scanTaintFlows(lines, codeMask, ext, normalized, content) {
     if (tainted.size === 0) continue;
 
     for (const [varName, src] of tainted.entries()) {
+      if (varName === assignedVarThisLine) continue;
       const varUse = new RegExp(`\\b${varName.replace(/\$/g, '\\$')}\\b`);
       if (!varUse.test(line)) continue;
 
@@ -448,7 +662,7 @@ function scanTaintFlows(lines, codeMask, ext, normalized, content) {
       if (isJs) {
         // Avoid duplicating single-line direct req.* findings
         if (/\breq\.(?:query|body|params)\b/.test(line)) continue;
-        if (new RegExp(`\\.(?:query|execute|raw)\\s*\\([^)]*\\b${varName}\\b`).test(line)) {
+        if (new RegExp(`\\.(?:query|execute|raw|\\$queryRawUnsafe|\\$executeRawUnsafe)\\s*\\([^)]*\\b${varName}\\b`).test(line)) {
           sinkMatch = { sink: 'SQL query sink', id: 'SAST-TAINT-JS-SQLI', cwe: 'CWE-89', sev: 'CRITICAL' };
         } else if (hasChildProcImport && new RegExp(`\\bexec(?:Sync)?\\s*\\([^)]*\\b${varName}\\b`).test(line)) {
           sinkMatch = { sink: 'OS command exec sink', id: 'SAST-TAINT-JS-CMD', cwe: 'CWE-78', sev: 'CRITICAL' };
@@ -458,6 +672,10 @@ function scanTaintFlows(lines, codeMask, ext, normalized, content) {
           sinkMatch = { sink: 'Express redirect sink', id: 'SAST-TAINT-JS-REDIRECT', cwe: 'CWE-601', sev: 'MEDIUM' };
         } else if (new RegExp(`\\b(?:fs\\.readFile(?:Sync)?|res\\.sendFile)\\s*\\([^)]*\\b${varName}\\b`).test(line)) {
           sinkMatch = { sink: 'Filesystem read sink', id: 'SAST-TAINT-JS-PATH', cwe: 'CWE-22', sev: 'HIGH' };
+        } else if (new RegExp(`\\b(?:fetch|axios(?:\\.\\w+)?|got|https?\\.get)\\s*\\(\\s*${varName}\\b`).test(line)) {
+          sinkMatch = { sink: 'Outbound HTTP request (SSRF) sink', id: 'SAST-TAINT-JS-SSRF', cwe: 'CWE-918', sev: 'HIGH' };
+        } else if (new RegExp(`\\b(?:Object\\.assign|_\\.merge|_\\.defaultsDeep)\\s*\\([^)]*\\b${varName}\\b`).test(line)) {
+          sinkMatch = { sink: 'Object merge (Prototype Pollution) sink', id: 'SAST-TAINT-JS-PROTO', cwe: 'CWE-1321', sev: 'HIGH' };
         }
       } else if (isPy) {
         if (/\brequest\.(?:args|form|json|values)\b/.test(line)) continue;
@@ -467,6 +685,12 @@ function scanTaintFlows(lines, codeMask, ext, normalized, content) {
           sinkMatch = { sink: 'Python shell command sink', id: 'SAST-TAINT-PY-CMD', cwe: 'CWE-78', sev: 'CRITICAL' };
         } else if (new RegExp(`\\brender_template_string\\s*\\(\\s*${varName}\\b`).test(line)) {
           sinkMatch = { sink: 'Jinja SSTI sink', id: 'SAST-TAINT-PY-SSTI', cwe: 'CWE-1336', sev: 'CRITICAL' };
+        } else if (new RegExp(`\\brequests\\.(?:get|post|put|delete)\\s*\\(\\s*${varName}\\b`).test(line)) {
+          sinkMatch = { sink: 'Python outbound HTTP (SSRF) sink', id: 'SAST-TAINT-PY-SSRF', cwe: 'CWE-918', sev: 'HIGH' };
+        } else if (new RegExp(`\\b(?:open|send_file)\\s*\\(\\s*${varName}\\b`).test(line)) {
+          sinkMatch = { sink: 'Python file access sink', id: 'SAST-TAINT-PY-PATH', cwe: 'CWE-22', sev: 'HIGH' };
+        } else if (new RegExp(`\\bpickle\\.loads?\\s*\\(\\s*${varName}\\b`).test(line)) {
+          sinkMatch = { sink: 'Python pickle deserialization sink', id: 'SAST-TAINT-PY-DESERIALIZE', cwe: 'CWE-502', sev: 'CRITICAL' };
         }
       }
 
@@ -506,7 +730,9 @@ function isCommentLine(line, ext) {
 
 function looksLikeRegexOrRuleSpec(line) {
   const t = line.trim();
-  return /^(?:pattern|remediation|title|description)\s*:/.test(t) || /new\s+RegExp\s*\(/.test(t);
+  if (/^(?:pattern|remediation|title|description)\s*:/.test(t)) return true;
+  // Ignore scanner/rule definitions using new RegExp(...), unless untrusted request input flows into it (ReDoS).
+  return /new\s+RegExp\s*\(/.test(t) && !/\breq\.(?:query|body|params)\b/.test(t);
 }
 
 /**

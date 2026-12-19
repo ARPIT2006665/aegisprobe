@@ -54,7 +54,7 @@ export function sendHttpRequest(targetUrl, options = {}) {
           ...(options.headers || {}),
         },
         timeout: timeoutMs,
-        rejectUnauthorized: false,
+        rejectUnauthorized: false, // aegis-ignore: intentional HTTP probe across targets with invalid/self-signed certs
       },
       (res) => {
         const chunks = [];
@@ -764,7 +764,7 @@ export async function auditHttp(target, options = {}) {
           id: `COOKIE-NO-HTTPONLY-${cookie.name.toUpperCase()}`,
           category: 'Session Security',
           title: `Cookie "${cookie.name}" Missing HttpOnly Flag`,
-          severity: isSensitive ? 'HIGH' : 'LOW',
+          severity: isSensitive ? 'MEDIUM' : 'LOW',
           description: `Cookie "${cookie.name}" is accessible to client-side JavaScript via document.cookie.`,
           evidence: rawCookie.slice(0, 180),
           remediation: 'Set the HttpOnly attribute on cookies that do not require client-side JS access.',
@@ -1029,6 +1029,93 @@ export async function auditHttp(target, options = {}) {
       }
     } catch {
       // ignore script fetch failure
+    }
+  }
+
+  // 9. HTML Subresource Integrity (SRI), Mixed Content & Cleartext Password Form checks
+  const htmlBody = finalResponse.body || '';
+  if (isHttpsFinal) {
+    const mixedRe = /<(?:script|iframe|form)\b[^>]*\b(?:src|action)\s*=\s*['"](http:\/\/(?!127\.0\.0\.1|localhost\b|\[::1\]|www\.w3\.org\/)[^'"]+)['"]/i;
+    const mixedMatch = mixedRe.exec(htmlBody);
+    if (mixedMatch) {
+      findings.push(
+        createFinding({
+          id: 'HTTP-MIXED-CONTENT',
+          category: 'Transport Security',
+          title: 'Active Mixed Content Referenced Over Cleartext HTTP',
+          severity: 'MEDIUM',
+          confidence: 'HIGH',
+          description: `HTTPS page ${finalUrl} loads or submits active content (${mixedMatch[1]}) over unencrypted http://.`,
+          evidence: mixedMatch[0].slice(0, 140),
+          remediation: 'Serve all scripts, iframes, and form action targets exclusively over HTTPS.',
+          cwe: 'CWE-311',
+          owasp: 'A02:2021 Cryptographic Failures',
+          location: finalUrl,
+        }),
+      );
+    }
+  }
+
+  const externalSriScripts = [];
+  const extScriptRe = /<script\b([^>]*\bsrc\s*=\s*['"](https?:\/\/[^'"]+)['"][^>]*)>/gi;
+  let extM;
+  while ((extM = extScriptRe.exec(htmlBody)) !== null) {
+    const attrs = extM[1] || '';
+    const srcUrl = extM[2] || '';
+    try {
+      const parsedSrc = new URL(srcUrl);
+      if (parsedSrc.hostname !== finalParsed.hostname && !/\bintegrity\s*=\s*['"]sha(?:256|384|512)-/i.test(attrs)) {
+        externalSriScripts.push(srcUrl);
+      }
+    } catch {
+      // ignore malformed external script URL
+    }
+  }
+  if (externalSriScripts.length > 0) {
+    findings.push(
+      createFinding({
+        id: 'HTTP-MISSING-SRI',
+        category: 'Supply Chain & Integrity',
+        title: `External Script(s) Loaded Without Subresource Integrity (${externalSriScripts.length})`,
+        severity: 'LOW',
+        confidence: 'HIGH',
+        description: `Page loads external third-party script(s) without an integrity="sha384-..." SRI hash, risking CDN compromise tampering.`,
+        evidence: `Missing SRI on: ${externalSriScripts.slice(0, 3).join(', ')}`,
+        remediation: 'Add integrity="sha384-..." and crossorigin="anonymous" attributes to all third-party <script> and <link> tags.',
+        cwe: 'CWE-353',
+        owasp: 'A08:2021 Software and Data Integrity Failures',
+        location: finalUrl,
+      }),
+    );
+  }
+
+  const formBlockRe = /<form\b([^>]*)>([\s\S]*?)<\/form>/gi;
+  let fb;
+  while ((fb = formBlockRe.exec(htmlBody)) !== null) {
+    const formAttrs = fb[1] || '';
+    const formInner = fb[2] || '';
+    if (!/<input\b[^>]*\btype\s*=\s*['"]?password\b/i.test(formInner)) continue;
+    const actMatch = formAttrs.match(/\baction\s*=\s*['"]?([^'"\s>]+)/i);
+    const actVal = actMatch?.[1] || '';
+    const explicitlyHttp = /^http:\/\/(?!127\.0\.0\.1|localhost\b|\[::1\])/i.test(actVal);
+    if (explicitlyHttp || (!isHttpsFinal && !target.isLocalhost)) {
+      findings.push(
+        createFinding({
+          id: 'HTTP-CLEARTEXT-PASSWORD-FORM',
+          category: 'Transport Security',
+          title: 'Password Form Transmits Credentials Over Cleartext HTTP',
+          severity: 'HIGH',
+          confidence: 'CONFIRMED',
+          verified: true,
+          description: `Login/password form submits credentials over unencrypted HTTP (${explicitlyHttp ? actVal : finalUrl}).`,
+          evidence: `<form ${formAttrs.trim().slice(0, 100)}> contains type="password"`,
+          remediation: 'Serve all authentication pages and form action targets exclusively over HTTPS.',
+          cwe: 'CWE-319',
+          owasp: 'A02:2021 Cryptographic Failures',
+          location: finalUrl,
+        }),
+      );
+      break;
     }
   }
 

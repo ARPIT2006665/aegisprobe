@@ -12,7 +12,12 @@ export {
   scoreToSeverity,
   calculateCvss31Score,
   resolveFindingCvss,
+  calibrateVectorToSeverity,
 } from './core/cvss.js';
+export { ATTACK_PATH_RULES, buildAttackPaths, buildFixPlan } from './core/attackPaths.js';
+export { KNOWN_EXPLOITED_VERSIONS, matchKnownExploitedVersions } from './core/versionIntel.js';
+export { analyzeFindings, buildReport, filterReport } from './core/reportBuilder.js';
+export { VERSION } from './version.js';
 export { enrichFindingReportFields, shellQuote } from './core/pocBuilder.js';
 export { fetchCisaKevCatalog, fetchEpssScores, fetchCtSubdomains } from './core/threatIntel.js';
 export { buildWebhookPayload, sendWebhookAlert } from './core/webhookNotifier.js';

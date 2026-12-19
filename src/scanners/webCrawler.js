@@ -1,9 +1,10 @@
 import { sendHttpRequest } from './httpAuditor.js';
 
-function normalizeSameOriginUrl(rawHref, baseOrigin) {
+function normalizeSameOriginUrl(rawHref, baseUrl, expectedOrigin = null) {
   try {
-    const u = new URL(rawHref, baseOrigin);
-    if (u.origin !== baseOrigin) return null;
+    const u = new URL(rawHref, baseUrl);
+    const targetOrigin = expectedOrigin || new URL(baseUrl).origin;
+    if (u.origin !== targetOrigin) return null;
     if (!['http:', 'https:'].includes(u.protocol)) return null;
     u.hash = '';
     return u.toString();
@@ -20,25 +21,45 @@ export function extractHtmlDiscoveryLinks(html, pageUrl, baseOrigin) {
   const hrefRe = /<(?:a|link|area)\b[^>]*\bhref\s*=\s*['"]([^'"]+)['"]/gi;
   let m;
   while ((m = hrefRe.exec(html)) !== null) {
-    const norm = normalizeSameOriginUrl(m[1], pageUrl);
+    const norm = normalizeSameOriginUrl(m[1], pageUrl, baseOrigin);
     if (norm && norm.startsWith(baseOrigin)) pageLinks.add(norm);
   }
 
-  const formRe = /<form\b[^>]*\baction\s*=\s*['"]([^'"]+)['"]/gi;
+  const formRe = /<form\b([^>]*)>([\s\S]*?)<\/form>/gi;
+  const formDescriptors = [];
   while ((m = formRe.exec(html)) !== null) {
-    const norm = normalizeSameOriginUrl(m[1], pageUrl);
-    if (norm && norm.startsWith(baseOrigin)) formActions.add(norm);
+    const attrs = m[1] || '';
+    const inner = m[2] || '';
+    const actionMatch = attrs.match(/\baction\s*=\s*['"]?([^'"\s>]+)/i);
+    const methodMatch = attrs.match(/\bmethod\s*=\s*['"]?([a-z]+)/i);
+    const actionTarget = actionMatch?.[1] || pageUrl;
+    const norm = normalizeSameOriginUrl(actionTarget, pageUrl, baseOrigin);
+    if (norm && norm.startsWith(baseOrigin)) {
+      formActions.add(norm);
+      const inputNames = [];
+      const inputRe = /<(?:input|select|textarea)\b[^>]*\bname\s*=\s*['"]?([^'"\s>]+)/gi;
+      let im;
+      while ((im = inputRe.exec(inner)) !== null) {
+        if (im[1]) inputNames.push(im[1]);
+      }
+      formDescriptors.push({
+        action: norm,
+        method: (methodMatch?.[1] || 'GET').toUpperCase(),
+        params: Array.from(new Set(inputNames)).slice(0, 12),
+      });
+    }
   }
 
   const scriptRe = /<script\b[^>]*\bsrc\s*=\s*['"]([^'"]+)['"]/gi;
   while ((m = scriptRe.exec(html)) !== null) {
-    const norm = normalizeSameOriginUrl(m[1], pageUrl);
+    const norm = normalizeSameOriginUrl(m[1], pageUrl, baseOrigin);
     if (norm && norm.startsWith(baseOrigin)) scriptSrcs.add(norm);
   }
 
   return {
     pageLinks: Array.from(pageLinks),
     formActions: Array.from(formActions),
+    formDescriptors,
     scriptSrcs: Array.from(scriptSrcs),
   };
 }
@@ -88,8 +109,16 @@ export async function crawlSite(baseUrl, options = {}) {
   const discoveredRoutes = new Set([parsedBase.pathname || '/']);
   const apiEndpoints = new Set();
   const formTargets = new Set();
+  const parameterizedUrls = new Set();
+  const discoveredParams = new Set();
+  const formDescriptorsMap = new Map();
   const scriptsScanned = new Set();
   const openApiSpecs = [];
+
+  if (parsedBase.search) {
+    parameterizedUrls.add(parsedBase.toString());
+    for (const k of parsedBase.searchParams.keys()) discoveredParams.add(k);
+  }
 
   // 1. Seed from robots.txt and sitemap.xml
   try {
@@ -162,15 +191,38 @@ export async function crawlSite(baseUrl, options = {}) {
       continue;
     }
 
-    const { pageLinks, formActions, scriptSrcs } = extractHtmlDiscoveryLinks(res.body, currentUrl, origin);
+    const { pageLinks, formActions, formDescriptors = [], scriptSrcs } = extractHtmlDiscoveryLinks(res.body, currentUrl, origin);
     for (const f of formActions) {
       formTargets.add(f);
       discoveredRoutes.add(new URL(f).pathname);
     }
+    for (const fd of formDescriptors) {
+      for (const param of fd.params) discoveredParams.add(param);
+      const key = `${fd.method}:${fd.action}`;
+      if (!formDescriptorsMap.has(key) && formDescriptorsMap.size < 25) {
+        formDescriptorsMap.set(key, fd);
+      }
+      if (fd.method === 'GET' && fd.params.length > 0 && parameterizedUrls.size < 30) {
+        try {
+          const fu = new URL(fd.action);
+          for (const param of fd.params) {
+            if (!fu.searchParams.has(param)) fu.searchParams.set(param, 'test');
+          }
+          parameterizedUrls.add(fu.toString());
+        } catch {
+          // ignore malformed form URL
+        }
+      }
+    }
 
     for (const nextLink of pageLinks) {
-      const p = new URL(nextLink).pathname;
+      const parsedNext = new URL(nextLink);
+      const p = parsedNext.pathname;
       discoveredRoutes.add(p);
+      if (parsedNext.search) {
+        if (parameterizedUrls.size < 30) parameterizedUrls.add(nextLink);
+        for (const k of parsedNext.searchParams.keys()) discoveredParams.add(k);
+      }
       if (/^\/(?:api|v\d+|graphql)/i.test(p)) apiEndpoints.add(p);
       if (!visited.has(nextLink) && queue.length + visited.size < maxPages * 2 && !/\.(?:png|jpg|jpeg|gif|svg|css|woff2?|pdf|zip|map)$/i.test(p)) {
         queue.push(nextLink);
@@ -199,6 +251,9 @@ export async function crawlSite(baseUrl, options = {}) {
     discoveredRoutes: Array.from(discoveredRoutes).sort(),
     apiEndpoints: Array.from(apiEndpoints).sort(),
     formTargets: Array.from(formTargets).sort(),
+    parameterizedUrls: Array.from(parameterizedUrls).sort(),
+    discoveredParams: Array.from(discoveredParams).sort(),
+    formDescriptors: Array.from(formDescriptorsMap.values()),
     scriptsAnalyzed: scriptsScanned.size,
     openApiSpecs,
   };

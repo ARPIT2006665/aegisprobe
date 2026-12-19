@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { parsePortSpec, parseTarget } from './targetParser.js';
-import { calculateSecurityScore, sortFindings } from './scoring.js';
+import { sortFindings } from './scoring.js';
+import { analyzeFindings } from './reportBuilder.js';
+import { matchKnownExploitedVersions } from './versionIntel.js';
 import { evaluateTargetScope } from './scopeManager.js';
 import { scanPorts } from '../scanners/portScanner.js';
 import { auditTls } from '../scanners/tlsAuditor.js';
@@ -11,6 +13,7 @@ import { auditDns } from '../scanners/dnsAuditor.js';
 import { probeAppSec } from '../scanners/appSecProber.js';
 import { crawlSite } from '../scanners/webCrawler.js';
 import { runCustomRuleScan } from '../scanners/customRuleEngine.js';
+import { VERSION } from '../version.js';
 
 function deduplicateFindings(findings) {
   const seen = new Set();
@@ -148,12 +151,25 @@ export async function runTargetScan(rawTarget, options = {}) {
     findings.push(...pathAudit.findings);
   }
 
-  // 6. Active AppSec Probes (Open Redirect, GraphQL Introspection, JWT Weakness)
+  // 6. Auto Web Crawler & API Endpoint Discovery (feeds attack surface into AppSec & differential probes)
+  if (enableCrawl && httpAudit?.reachable) {
+    onProgress({
+      phase: 'crawl',
+      percent: 82,
+      message: `Crawling same-origin routes, OpenAPI specs & JS endpoints on ${effectiveBaseUrl}...`,
+    });
+    crawlAudit = await crawlSite(effectiveBaseUrl, {
+      maxPages: options.maxPages || 15,
+      timeoutMs,
+    });
+  }
+
+  // 7. Active AppSec Probes (XSS, SQLi, SSTI, SSRF, LFI, CRLF, Open Redirect, GraphQL, JWT, Prototype Pollution)
   if (enableAppSec && (!httpAudit || httpAudit.reachable)) {
     onProgress({
       phase: 'appsec',
       percent: 90,
-      message: `Checking Open Redirects, GraphQL introspection & JWT weaknesses on ${effectiveBaseUrl}...`,
+      message: `Running active AppSec probes across discovered routes & params on ${effectiveBaseUrl}...`,
     });
     appSecAudit = await probeAppSec(effectiveBaseUrl, {
       timeoutMs,
@@ -161,21 +177,12 @@ export async function runTargetScan(rawTarget, options = {}) {
       setCookieHeaders: httpAudit?.rawCookies || [],
       responseHeaders: httpAudit?.headers || null,
       enableRace: Boolean(options.enableRace),
+      crawledRoutes: crawlAudit?.discoveredRoutes || [],
+      apiEndpoints: crawlAudit?.apiEndpoints || [],
+      parameterizedUrls: crawlAudit?.parameterizedUrls || [],
+      discoveredParams: crawlAudit?.discoveredParams || [],
     });
     findings.push(...appSecAudit.findings);
-  }
-
-  // 7. Auto Web Crawler & API Endpoint Discovery
-  if (enableCrawl && httpAudit?.reachable) {
-    onProgress({
-      phase: 'crawl',
-      percent: 93,
-      message: `Crawling same-origin routes, OpenAPI specs & JS endpoints on ${effectiveBaseUrl}...`,
-    });
-    crawlAudit = await crawlSite(effectiveBaseUrl, {
-      maxPages: options.maxPages || 10,
-      timeoutMs,
-    });
   }
 
   // 8. Declarative Custom Rules & Differential Auth/ACL Bypass Probes
@@ -198,21 +205,50 @@ export async function runTargetScan(rawTarget, options = {}) {
     findings.push(...ruleAudit.findings);
   }
 
+  // 9. Version fingerprint -> known-exploited vulnerability correlation (offline, passive)
+  const banners = [];
+  const headerSource = httpAudit?.headers || {};
+  for (const [key, label] of [['server', 'Server'], ['poweredBy', 'X-Powered-By']]) {
+    const value = headerSource[key];
+    if (value) banners.push({ source: `HTTP ${label} header`, value: String(value), location: effectiveBaseUrl });
+  }
+  for (const open of portScan?.openPorts || []) {
+    if (open.banner) banners.push({ source: `TCP ${open.port}/${open.service} banner`, value: String(open.banner), location: `${target.hostname}:${open.port}` });
+  }
+  findings.push(...matchKnownExploitedVersions(banners));
+
+  // Reachability: if nothing on the target answered, the absence of findings proves nothing.
+  const dnsFailed = findings.some((f) => f.id === 'NET-DNS-ERROR');
+  const httpDown = Boolean(httpAudit) && !httpAudit.reachable;
+  const noOpenPorts = !portScan || (portScan.openPorts || []).length === 0;
+  const tlsAnswered = Boolean(tlsAudit?.available);
+  let inconclusiveReason = null;
+  if (dnsFailed) {
+    inconclusiveReason = `Hostname "${target.hostname}" could not be resolved. No checks reached the target.`;
+  } else if ((httpDown || !httpAudit) && noOpenPorts && !tlsAnswered) {
+    inconclusiveReason = `Target ${target.baseUrl} did not respond on any probed port/protocol. Results cannot be scored.`;
+  }
+
   const normalizedFindings = sortFindings(deduplicateFindings(findings));
-  const summary = calculateSecurityScore(normalizedFindings);
+  const { summary, attackPaths, fixPlan } = analyzeFindings(
+    normalizedFindings,
+    inconclusiveReason ? { inconclusive: true, reason: inconclusiveReason } : {},
+  );
   const durationMs = Date.now() - startMs;
 
   onProgress({
     phase: 'done',
     percent: 100,
-    message: `Scan completed in ${durationMs}ms (Grade ${summary.grade}, Score ${summary.score}/100).`,
+    message: summary.inconclusive
+      ? `Scan inconclusive after ${durationMs}ms: ${summary.inconclusiveReason}`
+      : `Scan completed in ${durationMs}ms (Grade ${summary.grade}, Score ${summary.score}/100).`,
   });
 
   return {
     id: crypto.randomUUID(),
     type: 'target-scan',
     tool: 'AegisProbe',
-    version: '3.1.0',
+    version: VERSION,
     startedAt,
     completedAt: new Date().toISOString(),
     durationMs,
@@ -294,6 +330,8 @@ export async function runTargetScan(rawTarget, options = {}) {
           }
         : null,
     },
+    attackPaths,
+    fixPlan,
     findings: normalizedFindings,
   };
 }

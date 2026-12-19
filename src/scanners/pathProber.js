@@ -86,7 +86,7 @@ const SENSITIVE_PATH_CHECKS = [
     extGroup: 'none',
     id: 'EXPOSED-GIT-HEAD',
     title: 'Git Repository Metadata (/.git/HEAD) Exposed',
-    severity: 'CRITICAL',
+    severity: 'HIGH',
     cwe: 'CWE-538',
     remediation: 'Block /.git/ paths completely at your reverse proxy or remove .git from web root.',
     validate: (status, headers, body) =>
@@ -332,6 +332,86 @@ const SENSITIVE_PATH_CHECKS = [
         body,
       );
     },
+  },
+  {
+    path: '/.aws/credentials',
+    extGroup: 'txt',
+    id: 'EXPOSED-AWS-CREDENTIALS',
+    title: 'AWS Credentials File (/.aws/credentials) Exposed',
+    severity: 'CRITICAL',
+    cwe: 'CWE-200',
+    remediation: 'Remove AWS credential files from web servers immediately and rotate all exposed IAM keys.',
+    validate: (status, headers, body) =>
+      status === 200 && !isHtmlPage(body, headers) && /\[default\]/i.test(body) && /aws_access_key_id\s*=/i.test(body),
+  },
+  {
+    path: '/wp-config.php.bak',
+    extGroup: 'txt',
+    id: 'EXPOSED-WP-CONFIG-BACKUP',
+    title: 'WordPress Configuration Backup (/wp-config.php.bak) Exposed',
+    severity: 'CRITICAL',
+    cwe: 'CWE-200',
+    remediation: 'Delete editor/backup copies of wp-config.php and block *.bak / *~ downloads.',
+    validate: (status, headers, body) =>
+      status === 200 && !isHtmlPage(body, headers) && /define\s*\(\s*['"]DB_NAME['"]/.test(body) && /DB_PASSWORD/.test(body),
+  },
+  {
+    path: '/WEB-INF/web.xml',
+    extGroup: 'none',
+    id: 'EXPOSED-JAVA-WEBXML',
+    title: 'Java Servlet Deployment Descriptor (/WEB-INF/web.xml) Exposed',
+    severity: 'HIGH',
+    cwe: 'CWE-200',
+    remediation: 'Configure the servlet container/reverse proxy to block all requests to /WEB-INF/ and /META-INF/.',
+    validate: (status, _headers, body) =>
+      status === 200 && /<web-app\b/i.test(body) && /<\/web-app>/i.test(body),
+  },
+  {
+    path: '/.svn/entries',
+    extGroup: 'none',
+    id: 'EXPOSED-SVN-METADATA',
+    title: 'Subversion Repository Metadata (/.svn/entries) Exposed',
+    severity: 'HIGH',
+    cwe: 'CWE-538',
+    remediation: 'Block access to /.svn/ directories and strip VCS metadata from deployment artifacts.',
+    validate: (status, headers, body) =>
+      status === 200 && !isHtmlPage(body, headers) && /^\d+\s*\r?\n\s*dir\b/m.test(body),
+  },
+  {
+    path: '/actuator/mappings',
+    extGroup: 'json',
+    id: 'EXPOSED-SPRING-ACTUATOR-MAPPINGS',
+    title: 'Spring Boot Actuator Route Mappings (/actuator/mappings) Exposed',
+    severity: 'MEDIUM',
+    cwe: 'CWE-200',
+    remediation: 'Restrict Spring Boot Actuator endpoints to authenticated internal management interfaces.',
+    validate: (status, headers, body) => {
+      if (status !== 200) return false;
+      const json = parseNonHtmlJson(body, headers);
+      return Boolean(json && json.contexts && typeof json.contexts === 'object');
+    },
+  },
+  {
+    path: '/crossdomain.xml',
+    extGroup: 'none',
+    id: 'EXPOSED-PERMISSIVE-CROSSDOMAIN',
+    title: 'Overly Permissive /crossdomain.xml Policy (domain="*")',
+    severity: 'MEDIUM',
+    cwe: 'CWE-942',
+    remediation: 'Remove wildcard domain="*" from crossdomain.xml or delete legacy Flash policy files.',
+    validate: (status, _headers, body) =>
+      status === 200 && /<cross-domain-policy/i.test(body) && /<allow-access-from\b[^>]*domain\s*=\s*['"]\*['"]/i.test(body),
+  },
+  {
+    path: '/elmah.axd',
+    extGroup: 'none',
+    id: 'EXPOSED-ASPNET-ELMAH',
+    title: 'ASP.NET ELMAH Error Log (/elmah.axd) Publicly Exposed',
+    severity: 'HIGH',
+    cwe: 'CWE-200',
+    remediation: 'Disable remote access to elmah.axd in Web.config (<elmah><security allowRemoteAccess="false" /></elmah>).',
+    validate: (status, _headers, body) =>
+      status === 200 && /Error Log for\b/i.test(body) && /ELMAH/i.test(body),
   },
   {
     path: '/robots.txt',

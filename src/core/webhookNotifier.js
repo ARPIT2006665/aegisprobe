@@ -8,8 +8,10 @@ import https from 'node:https';
  */
 export function buildWebhookPayload(report, diff = null) {
   const target = report?.target?.baseUrl || report?.rootDir || 'Target';
-  const score = report?.summary?.score ?? 0;
-  const grade = report?.summary?.grade || 'F';
+  const inconclusive = Boolean(report?.summary?.inconclusive);
+  const score = inconclusive ? null : (report?.summary?.score ?? 0);
+  const grade = inconclusive ? 'N/A' : report?.summary?.grade || 'F';
+  const attackPaths = report?.attackPaths || [];
   const risk = report?.summary?.riskLevel || 'UNKNOWN';
   const counts = report?.summary?.counts || {};
   const topFindings = (report?.findings || [])
@@ -17,9 +19,14 @@ export function buildWebhookPayload(report, diff = null) {
     .map((f) => `- [${f.severity}] ${f.title}${f.cvss ? ` (CVSS ${f.cvss.score.toFixed(1)})` : ''}`);
 
   const lines = [
-    `AegisProbe Alert: ${target} — Score ${score}/100 (Grade ${grade}, ${risk})`,
+    inconclusive
+      ? `AegisProbe Alert: ${target} — SCAN INCONCLUSIVE (${report.summary.inconclusiveReason || 'target unreachable'})`
+      : `AegisProbe Alert: ${target} — Score ${score}/100 (Grade ${grade}, ${risk})`,
     `Critical: ${counts.CRITICAL || 0} | High: ${counts.HIGH || 0} | Medium: ${counts.MEDIUM || 0}`,
   ];
+  if (attackPaths.length > 0) {
+    lines.push(`Breach Paths: ${attackPaths.length} — ${attackPaths.slice(0, 3).map((ap) => `[${ap.severity}] ${ap.title}`).join('; ')}`);
+  }
   if (diff) {
     lines.push(`Diff vs Previous: New=${diff.newCount}, Fixed=${diff.fixedCount}, Delta=${diff.scoreDelta >= 0 ? `+${diff.scoreDelta}` : diff.scoreDelta}`);
   }
@@ -37,7 +44,9 @@ export function buildWebhookPayload(report, diff = null) {
       score,
       grade,
       riskLevel: risk,
+      inconclusive,
       counts,
+      attackPaths: attackPaths.map((ap) => ({ id: ap.id, severity: ap.severity, title: ap.title })),
       diff: diff ? { newCount: diff.newCount, fixedCount: diff.fixedCount, scoreDelta: diff.scoreDelta } : null,
     },
   };

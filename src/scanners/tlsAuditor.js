@@ -27,7 +27,7 @@ export function auditTls(hostname, port = 443, options = {}) {
       host: hostname,
       port,
       servername: net.isIP(hostname) ? undefined : hostname,
-      rejectUnauthorized: false,
+      rejectUnauthorized: false, // aegis-ignore: intentional TLS probe to inspect untrusted/expired certs
     });
 
     socket.setTimeout(timeoutMs);

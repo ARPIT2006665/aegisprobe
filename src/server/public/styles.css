@@ -392,3 +392,15 @@ body {
 .tele-row { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; padding: 5px 0; border-bottom: 1px solid rgba(30, 41, 59, 0.7); }
 .tele-key { color: var(--muted); }
 .tele-val { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; text-align: right; word-break: break-word; }
+
+/* Breach Path Engine */
+.count-chip { display: inline-block; min-width: 18px; padding: 0 6px; margin-left: 4px; border-radius: 9px; background: var(--critical); color: #fff; font-size: 11px; line-height: 18px; text-align: center; }
+.breach-view { display: flex; flex-direction: column; gap: 12px; }
+.breach-view .section-title { margin: 8px 0 0; font-size: 15px; }
+.breach-steps { margin: 10px 0 10px 18px; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.breach-steps .tag-chip { margin-left: 8px; }
+.breach-fix { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: rgba(16, 185, 129, 0.12); color: #6ee7b7; font-size: 13px; }
+.fix-plan { margin: 0 0 0 18px; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.fix-plan .pill { margin-right: 6px; }
+.breach-view .muted { color: var(--muted); font-size: 13px; }
+.breach-card .finding-head { display: flex; align-items: center; gap: 8px; }

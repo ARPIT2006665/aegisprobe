@@ -61,7 +61,21 @@ const BOUNTY_RULES = [
     hint: 'NEVER publish malicious packages — prove unclaimed namespace + internal reference strictly via HTTP 404 evidence.',
   },
   {
-    match: /^EXPOSED-ENV|^EXPOSED-GIT-|^EXPOSED-SPRING-ACTUATOR|^EXPOSED-TERRAFORM|^EXPOSED-BACKUP-SQL|^EXPOSED-DUMP-SQL|^EXPOSED-NPMRC|^EXPOSED-HTPASSWD|^SEC-/,
+    match: /^APPSEC-SQL-ERROR-LEAK$|^APPSEC-SSTI-PROBE$|^APPSEC-PATH-TRAVERSAL$|^APPSEC-SSRF-SIGNAL$/,
+    signal: 'PAYOUT_CANDIDATE',
+    vrt: 'Server-Side Injection / SSRF / File Inclusion',
+    dupeRisk: 'LOW',
+    hint: 'Provide a minimal non-destructive proof (e.g., harmless math evaluation, DNS canary, or version query) adhering to program rules.',
+  },
+  {
+    match: /^APPSEC-REFLECTED-XSS$|^APPSEC-CRLF-INJECTION$/,
+    signal: 'PAYOUT_CANDIDATE',
+    vrt: 'Cross-Site Scripting (XSS) / Response Splitting',
+    dupeRisk: 'MEDIUM',
+    hint: 'Demonstrate JavaScript execution in the target origin (e.g., document.domain) or cookie/DOM impact beyond plain reflection.',
+  },
+  {
+    match: /^EXPOSED-ENV|^EXPOSED-GIT-|^EXPOSED-SPRING-ACTUATOR|^EXPOSED-TERRAFORM|^EXPOSED-BACKUP-SQL|^EXPOSED-DUMP-SQL|^EXPOSED-NPMRC|^EXPOSED-HTPASSWD|^EXPOSED-AWS-CREDENTIALS|^EXPOSED-WP-CONFIG-BACKUP|^EXPOSED-JAVA-WEBXML|^EXPOSED-ASPNET-ELMAH|^SEC-/,
     signal: 'PAYOUT_CANDIDATE',
     vrt: 'Sensitive Data Exposure > Exposed Credentials / Configuration / Source',
     dupeRisk: 'MEDIUM',
@@ -96,7 +110,7 @@ const BOUNTY_RULES = [
     hint: 'Use discovered schemas, source maps, or state-changing endpoints to find higher-severity auth/logic/injection flaws.',
   },
   {
-    match: /^HDR-|^DNS-MISSING-|^DNS-SPF-|^DNS-DMARC-|^PORT-|^INFO-|^TLS-CERT-EXPIRED|^TLS-SELF-SIGNED|^HTTP-CLIENT-/,
+    match: /^HDR-|^DNS-MISSING-|^DNS-SPF-|^DNS-DMARC-|^PORT-|^INFO-|^TLS-CERT-EXPIRED|^TLS-SELF-SIGNED|^HTTP-CLIENT-|^HTTP-MISSING-SRI$/,
     signal: 'NOISE_OOS',
     vrt: 'Best Practices / Hardening (Typically Out-of-Scope / Informative on Bounty Programs)',
     dupeRisk: 'HIGH',
